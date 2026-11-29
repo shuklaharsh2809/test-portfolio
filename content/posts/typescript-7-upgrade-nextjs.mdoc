@@ -1,0 +1,150 @@
+---
+title: 'TypeScript 7 Broke My Next.js Build: How to Upgrade Safely'
+summary: >-
+  npm install typescript now gives you TypeScript 7, which has no compiler API, and next build fails with a confusing error. Why, and the side-by-side setup that fixes it.
+publishedAt: 2026-11-29
+draft: false
+tags:
+  - TypeScript
+  - Next.js
+  - Tooling
+  - JavaScript
+cover: /blog/typescript-7-upgrade-nextjs/cover.jpg
+---
+Yesterday I set up a small Next.js 16 test app, ran `npm install typescript`, and `next build` failed with this:
+
+```text
+It looks like you're trying to use TypeScript but do not have the required package(s) installed.
+Installing devDependencies (npm):
+- typescript
+
+up to date, audited 30 packages in 2s
+
+The "id" argument must be of type string. Received undefined
+Next.js build worker exited with code: 1 and signal: null
+```
+
+TypeScript *was* installed. Next.js installed it again anyway, npm said everything was up to date, and the build crashed. The cause: `npm install typescript` now installs **TypeScript 7**, the new native compiler written in Go, and TypeScript 7.0 doesn't ship the JavaScript API that tools like Next.js depend on.
+
+Here's what changed, why it breaks things, and the setup I tested that gives you TypeScript 7's speed without breaking your tools.
+
+![The TypeScript 7 side-by-side setup: the typescript package name points to TypeScript 6 for tools like Next.js and typescript-eslint that need the compiler API, while @typescript/native points to TypeScript 7 and provides the fast tsc command](/blog/typescript-7-upgrade-nextjs/side-by-side.jpg)
+
+## What TypeScript 7 is
+
+TypeScript 7.0, [released on July 8, 2026](https://devblogs.microsoft.com/typescript/announcing-typescript-7-0/), is a port of the compiler from TypeScript to Go. Microsoft reports full builds typically 8x to 12x faster. It's now the `latest` version on npm, so a plain `npm install typescript` gets you 7.0.2.
+
+The catch is in the announcement itself: **"While TypeScript 7.0 is here, it does not ship with an API."** A new (and different) API is planned for TypeScript 7.1, which is in beta as of today. Until then, any tool that imports `typescript` as a library, rather than running the `tsc` command, needs TypeScript 6.
+
+## Why next build fails
+
+You can see the change in the package itself. In TypeScript 7.0.2, the package's main entry point exports only the version number:
+
+```js
+// node_modules/typescript/lib/version.cjs (TypeScript 7.0.2)
+const { version } = require("../package.json");
+exports.version = version;
+exports.versionMajorMinor = "7.0";
+```
+
+Next.js 16.2.9 checks that TypeScript is installed by looking for the file `typescript/lib/typescript.js`, the old compiler library. TypeScript 7 doesn't have that file, so Next.js concludes TypeScript is missing and tries to install it. npm sees `typescript` already in `package.json` and does nothing. The check fails again, and the build crashes with an error that says nothing about TypeScript versions.
+
+The same root cause affects other tools. The TypeScript team names **typescript-eslint** as one that needs the 6.0 API, and says **Vue, MDX, Astro and Svelte** projects (anything built on Volar) need to stay on TypeScript 6.0 for now. Angular projects can use TypeScript 7 for fast command-line checks and 6.0 for editor support.
+
+## The fix: TypeScript 6 and 7 side by side
+
+Microsoft published a compatibility package, `@typescript/typescript6`, for exactly this situation. It contains TypeScript 6.0 with its full API and a `tsc6` command. Using npm aliases, you point the `typescript` package name at version 6 for your tools, and install version 7 under another name for the fast `tsc`:
+
+```json
+{
+  "devDependencies": {
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}
+```
+
+Or from the command line:
+
+```bash
+npm install -D "typescript@npm:@typescript/typescript6@^6.0.2" "@typescript/native@npm:typescript@^7.0.2"
+```
+
+After this:
+
+- **Anything that imports `typescript`** (Next.js, typescript-eslint) gets TypeScript 6 and its API.
+- **`npx tsc`** runs TypeScript 7. The `@typescript/native` alias provides the `tsc` command; TypeScript 6 provides `tsc6`.
+
+I tested this in a Next.js 16.2.9 app: `next build` passed, including its TypeScript step, and `npx tsc -v` reported `Version 7.0.2`.
+
+Then use TypeScript 7 where it shines, the type-check script you run locally and in CI:
+
+```json
+{
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  }
+}
+```
+
+## How much faster is it?
+
+I ran a full type check on this portfolio (a Next.js 16 app) with TypeScript 5.9 and TypeScript 7.0, with incremental builds turned off so each run did all the work:
+
+| | TypeScript 5.9.3 | TypeScript 7.0.2 |
+| --- | --- | --- |
+| Files checked | 899 | 903 |
+| Check time | 0.44 s | 0.05 s |
+| Total time | 0.93 s | 0.10 s |
+
+About **9x faster** in total, in line with Microsoft's 8x to 12x. To make sure it wasn't skipping work, I added a file with a deliberate type error, and TypeScript 7 reported it. On a small app, one second versus a tenth of a second barely matters. On a large monorepo, where a full check can take minutes, it changes how often you run it. In the editor, Microsoft cites Canva going from about 58 seconds to the first error to about 4.8 seconds.
+
+## Before you upgrade: the TypeScript 6.0 changes
+
+TypeScript 7 behaves like TypeScript 6.0, including 6.0's new defaults, and it turns everything deprecated in 6.0 into a hard error. So if you're coming from 5.x, the real migration is the **6.0 one**. The changes most likely to affect you, from the [TypeScript 6.0 announcement](https://devblogs.microsoft.com/typescript/announcing-typescript-6-0/):
+
+- **`types` now defaults to `[]`.** TypeScript no longer loads every `@types` package automatically. If you suddenly see errors about `process`, `describe` or Node built-ins, add them explicitly, for example `"types": ["node", "jest"]`.
+- **`strict` is now `true` by default.** If you relied on the old default, set `"strict": false` explicitly.
+- **`rootDir` defaults to the folder containing `tsconfig.json`.** If your output suddenly lands in `dist/src/`, set `"rootDir": "./src"`.
+- **Removed or deprecated options:** `target: es5`, `--downlevelIteration`, `--moduleResolution node` (node10) and `classic`, `--baseUrl` as a lookup root, `module: amd/umd/systemjs`, `outFile`, and `esModuleInterop: false`.
+- **Syntax:** `module Foo {}` for namespaces and `import ... assert {}` are now errors.
+
+In TypeScript 6.0 you can temporarily silence deprecations with `"ignoreDeprecations": "6.0"`, but TypeScript 7 doesn't support that escape hatch. Fix the warnings on 6.0 first, then move to 7.
+
+The good news for Next.js projects: the `tsconfig.json` that `create-next-app` generates is already modern (`moduleResolution: "bundler"`, `strict: true`). This portfolio's unchanged config type-checked with zero errors on TypeScript 7.
+
+## The upgrade path I'd use
+
+1. **Upgrade to TypeScript 6.0 first** (`typescript@^6`), fix every deprecation warning, and don't set `ignoreDeprecations`.
+2. **Add TypeScript 7 side by side** with the aliases above.
+3. **Switch your `typecheck` script and CI** to the TypeScript 7 `tsc`.
+4. **Try the TypeScript 7 language server in your editor.** In VS Code, if something misbehaves, run "Disable TypeScript 7 Language Server" to go back.
+5. **Watch TypeScript 7.1.** Its new API is what tools need to drop TypeScript 6. When Next.js, typescript-eslint and your framework support it, you can remove the alias.
+
+## If you just want your build back
+
+If you hit the error above and need a working build right now, pin TypeScript 6:
+
+```bash
+npm install -D typescript@^6
+```
+
+This also applies to any project template or CI job that installs `typescript` without a version range: they'll start pulling 7.0 the next time they install. Always pin a major version for build tools.
+
+## FAQ
+
+### Why does next build say TypeScript isn't installed when it is?
+
+Because TypeScript 7.0 no longer includes the `lib/typescript.js` compiler library that Next.js checks for. Next.js treats TypeScript as missing, tries to reinstall it, and crashes. Use TypeScript 6 for the `typescript` package name, or the side-by-side setup.
+
+### Does TypeScript 7 have an API?
+
+Not in 7.0. Microsoft says TypeScript 7.1 will ship a new and different API; 7.1 is in beta as of late November 2026. Tools that need the API should use TypeScript 6.0 until they support it.
+
+### Is TypeScript 7 really 10x faster?
+
+Microsoft reports 8x to 12x faster full builds. On my Next.js app, a full type check went from 0.93 seconds with TypeScript 5.9 to 0.10 seconds with TypeScript 7.0.
+
+### Can I use TypeScript 7 with typescript-eslint?
+
+Not directly yet; typescript-eslint relies on the TypeScript API. Use the side-by-side setup so typescript-eslint imports TypeScript 6 while your `tsc` command runs TypeScript 7.
