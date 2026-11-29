@@ -56,7 +56,12 @@ export const guides: readonly Guide[] = [
         title: "Shipping safely",
         intro:
           "Small, frequent releases with a clear rollback plan, and careful review of every change, including the ones written by AI.",
-        slugs: ["ship-react-native-app-twice-a-week", "expo-sdk-58-upgrade-guide", "how-to-review-ai-generated-code"],
+        slugs: [
+          "ship-react-native-app-twice-a-week",
+          "expo-sdk-58-upgrade-guide",
+          "react-native-0-89-whats-new",
+          "how-to-review-ai-generated-code",
+        ],
       },
     ],
   },
@@ -76,6 +81,7 @@ export const guides: readonly Guide[] = [
           "will-ai-replace-software-developers",
           "ai-agents-who-makes-sure-its-right",
           "agents-md-guide",
+          "claude-code-code-mode",
           "how-to-review-ai-generated-code",
         ],
       },
