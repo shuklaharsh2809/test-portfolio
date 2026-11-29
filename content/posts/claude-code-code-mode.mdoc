@@ -1,0 +1,152 @@
+---
+title: 'Claude Code Code Mode: When Agents Write Code to Use Their Tools'
+summary: >-
+  Code Mode lets Claude Code write JavaScript that runs many tool calls in one step. How it works, when it helps, how to turn it on, and how to keep it safe.
+publishedAt: 2026-11-29
+draft: false
+tags:
+  - AI
+  - AI Agents
+  - Claude Code
+  - Developer Tools
+cover: /blog/claude-code-code-mode/cover.jpg
+---
+Coding agents have always worked one tool call at a time: search, read the result, decide, read a file, read the result, decide, edit, run the tests, read the result. Every step is a round trip through the model.
+
+**Code Mode**, an experimental feature added in Claude Code v2.1.323 on November 12, changes that. Instead of asking for each tool call separately, Claude writes a short piece of JavaScript that makes the calls, and Claude Code runs it in your session. It's been widely covered this month, and it isn't only Claude Code: Cloudflare and Docker ship their own "Code Mode" for agents too. It's becoming a pattern.
+
+I use coding agents every day, so here's what Code Mode actually does, when it helps, how to turn it on, and the permission details you should understand before you do. Everything below comes from the [official Code Mode docs](https://code.claude.com/docs/en/code-mode).
+
+![Without Code Mode, the agent makes one tool call per model round trip; with Code Mode, the agent writes one script that searches, edits and runs tests, and only the result it needs goes back to the model](/blog/claude-code-code-mode/round-trips.jpg)
+
+## How Code Mode works
+
+You still describe the task in a normal prompt. The difference is in how Claude carries it out. Here's the example from the docs, for "raise the retry limit":
+
+```javascript
+const files = await $`rg -l "function retryPolicy" src`.text();
+const target = files.trim().split("\n")[0];
+await edit(target, "maxAttempts: 3", "maxAttempts: 5");
+({ edited: target, tests: $`npm test -- retryPolicy`.nothrow() });
+```
+
+One piece of code finds the file, edits it, runs the tests, and returns only the file path and the test output. Without Code Mode, that's four separate tool calls, each followed by the model reading the full result.
+
+In the conversation you still see the individual tool calls, such as the edit's diff. To see the code itself, press `Ctrl+O` to open the transcript viewer, where each script appears as a collapsed **Code** row.
+
+## Why it helps
+
+Cloudflare's docs describe the idea well: the code becomes "a compact plan that calls tools, processes results, and returns the information needed for a response." In practice, that gives you:
+
+- **Fewer round trips.** Dependent steps run in one go instead of one model turn each.
+- **Parallel work.** Independent commands can run at the same time.
+- **Less noise in context.** The script can filter a big search result or test log and return only what matters, so the model doesn't read thousands of lines it doesn't need.
+
+The docs suggest trying it on tasks with many related tool calls: **a change that repeats across many files**, **a search whose results need filtering** before Claude reads them, and **several independent commands** that can run together. For a one-line fix, you won't notice a difference.
+
+## How to turn it on
+
+You need Claude Code **v2.1.323 or later** (v2.1.331 or later through a cloud provider such as Amazon Bedrock), a supported model (Opus 5.5, Sonnet 5.5, Haiku 5.5 or Fable 5.2), the native build, and an interactive `claude` session **in a terminal**. It doesn't work in the VS Code panel, the Desktop app or cloud sessions, through an LLM gateway, or for organizations using the HIPAA configuration or zero data retention.
+
+Then set one environment variable:
+
+```bash
+CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude
+```
+
+To turn it on for every session, put it in your user settings (`~/.claude/settings.json`):
+
+```json
+{
+  "env": {
+    "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"
+  }
+}
+```
+
+Claude Code asks you to confirm the first time, and then shows `Code Mode (experimental) is on` near the top of the session. One nice security detail: Claude Code **ignores this variable in a project's settings files**, so a repository you clone can't turn Code Mode on for you.
+
+A good first prompt from the docs: *"Read every Markdown file in this project and list the links that point to local files that don't exist."* Then press `Ctrl+O` and read the code it wrote.
+
+## The permission details that matter
+
+This is the part to read carefully, because Code Mode changes *what* gets reviewed.
+
+### Auto mode reviews the code, not each call
+
+In auto mode, a classifier normally reviews tool calls. In Code Mode, **it reviews each piece of code before it runs, not each tool call inside it**. The docs point out the consequence: the classifier doesn't see values computed at run time, such as a file path taken from search output. A script that looks harmless can act on paths or commands it only discovers while running.
+
+The docs' advice: for calls you must control, keep **permission rules or hooks**, because those still apply to every individual tool call made from code.
+
+### Rules still apply to each tool call
+
+`deny` and `ask` rules work under each tool's usual name. To always be asked before a push, even in auto mode:
+
+```json
+{
+  "permissions": {
+    "ask": ["Bash(git push *)"]
+  }
+}
+```
+
+One detail if you have a `PreToolUse` hook that checks shell commands: in Code Mode, a `git push` in a folder named `app` can reach your hook as `cd 'app' && git push`, so check each part of a command, not just the start. (Rules that match command text have limits with or without Code Mode; for hard limits, the docs point to sandboxing.)
+
+### Review every script yourself, if you want to
+
+The code runs through a tool called `REPL`. To approve each script before it starts, add an `ask` rule for it:
+
+```json
+{
+  "permissions": {
+    "ask": ["REPL"]
+  }
+}
+```
+
+The prompt doesn't show the code, so press `Ctrl+O` to read it before you answer. You can also write a `PreToolUse` hook that matches `REPL` and reads the JavaScript from `tool_input.code`, for example to log every script for audit.
+
+### The sandbox covers shell commands, not the JavaScript
+
+Your sandbox settings apply to the shell commands the code runs. But **the JavaScript itself and its file, web and MCP tool calls run outside the sandbox**. If you need full isolation, run Claude Code in a container or virtual machine.
+
+### Watch what comes back
+
+Code can read a value, like a token in a file, and pass it to another call or return it. Two things from the docs:
+
+- To redact what code returns, use a `PostToolUse` hook that matches `REPL` and returns a cleaned copy as `updatedToolOutput`.
+- If you export OpenTelemetry events, leave `OTEL_LOG_TOOL_DETAILS` unset unless your backend should receive the values tools pass around.
+
+## Limitations to know first
+
+- **Resuming:** a Code Mode session can only be resumed with Code Mode on. Keep the variable set when you run `claude --continue` or `claude --resume`.
+- **Long-running code** stops after ten minutes if Claude waits for it. In auto or `bypassPermissions` mode, code can run in the background for up to two hours while you keep talking.
+- **Unavailable features:** no Remote Control, Claude in Chrome or computer use, and you can't move the session to the Desktop app.
+- **Subagents** with a `tools` list need `REPL` added to use Code Mode.
+- **Teams** can block it with `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE` set to `0` in managed settings.
+
+And the big one: it's **experimental** and "may change or be removed in any release."
+
+## Should you turn it on?
+
+I'd try it for the work where agents are slowest today: wide refactors, codebase-wide searches and audits, and tasks that run several checks at once. I'd keep it off, or keep `ask: ["REPL"]`, on repositories with production credentials or deploy access until I'm comfortable with how the classifier, rules and hooks behave together.
+
+The bigger trend is clear, though. Agents writing code to orchestrate their own tools is faster and keeps context cleaner, and Claude Code, Cloudflare and Docker are all moving that way. The review job changes with it: you're no longer approving single commands, you're reviewing small programs. The same habits apply as for any AI-generated code (I wrote a [checklist for reviewing it](/blog/how-to-review-ai-generated-code)), and the same tool design rules too, such as [making tools safe to retry](/blog/ai-agent-tool-call-retries-idempotency).
+
+## FAQ
+
+### What is Code Mode in Claude Code?
+
+An experimental feature where Claude writes JavaScript that makes several tool calls (like Bash, Read and Edit) in one step, instead of requesting each call separately. Claude Code runs the code in your session.
+
+### How do I enable Claude Code Code Mode?
+
+Use Claude Code v2.1.323 or later in a terminal session and set `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`, either in your shell or in the `env` block of `~/.claude/settings.json`. Confirm when prompted.
+
+### Is Code Mode safe in auto mode?
+
+Auto mode's classifier reviews each script before it runs but not the values the script computes while running. Keep `deny`/`ask` rules or hooks for calls you must control; they still apply to every tool call made from code. Use `ask: ["REPL"]` to approve every script yourself.
+
+### Does Code Mode work in VS Code?
+
+Not in the VS Code panel. It requires an interactive `claude` session in a terminal, which you can run in VS Code's integrated terminal.
