@@ -1,0 +1,275 @@
+---
+title: 'Deep Links, Universal Links and App Links in Expo Router (SDK 58 Guide)'
+summary: >-
+  How to set up custom-scheme deep links, iOS universal links and Android App Links in an Expo Router app: app.json, AASA and assetlinks.json files, testing commands, and common failures.
+publishedAt: 2026-12-01
+draft: false
+tags:
+  - React Native
+  - Expo
+  - Expo Router
+  - Mobile
+cover: /blog/react-native-deep-links-universal-links-expo-router/cover.jpg
+---
+Deep linking is one of those features that looks done after ten minutes and then breaks in production for reasons that have nothing to do with your code. An app opens fine from `myapp://orders/123`, but the `https://` link in an email opens the browser instead, and nobody can tell you why.
+
+This guide covers the three kinds of links an Expo Router app can handle, the exact config for each, the two files you have to host on your website, and the commands to test them. The config and TypeScript snippets are checked against `expo@58.1.0` and `expo-router@58.0.33`. (If you're still on an older SDK, my [Expo SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide) covers the move.)
+
+![How an incoming link reaches a screen: a custom scheme link or a verified https link opens the app, iOS checks the AASA file through Apple's CDN and Android checks assetlinks.json, then Expo Router maps the URL path to a route file and the screen validates its params](/blog/react-native-deep-links-universal-links-expo-router/deep-link-flow.jpg)
+
+## Custom scheme vs universal links vs App Links
+
+| | Custom scheme | iOS universal links | Android App Links |
+| --- | --- | --- | --- |
+| Example | `myapp://orders/123` | `https://example.com/orders/123` | `https://example.com/orders/123` |
+| Needs a website | No | Yes, with an AASA file | Yes, with `assetlinks.json` |
+| App not installed | Link fails | Opens the website | Opens the website |
+| Other apps can claim it | Yes | No, the domain is verified | No, the domain is verified |
+
+A [custom scheme](https://docs.expo.dev/linking/into-your-app/) is easy and works without a website, which makes it fine for OAuth redirects, links between your own apps and development. But any app can register the same scheme, and if your app isn't installed the link just fails.
+
+Universal links (iOS) and App Links (Android) use normal `https` URLs that you prove you own. If the app is installed, the link opens it. If not, the user lands on your website. Expo's own [linking docs](https://docs.expo.dev/linking/into-your-app/) say most apps probably want these instead of, or alongside, a custom scheme. That's the setup I'd recommend: a scheme for development and auth callbacks, verified `https` links for anything a user might share.
+
+## Configure app.json
+
+All three link types live in the app config:
+
+```json
+{
+  "expo": {
+    "scheme": "myapp",
+    "ios": {
+      "bundleIdentifier": "com.example.myapp",
+      "associatedDomains": ["applinks:example.com"]
+    },
+    "android": {
+      "package": "com.example.myapp",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "example.com",
+              "pathPrefix": "/orders"
+            }
+          ],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
+    }
+  }
+}
+```
+
+A few details worth knowing:
+
+- **`scheme`** must start with a lowercase letter and contain only lowercase letters, digits, `+`, `.` or `-` (the [app config reference](https://docs.expo.dev/versions/latest/config/app/#scheme) gives the pattern `^[a-z][a-z0-9+.-]*$`). It's a build-time setting and has no effect in Expo Go. If you leave it out, prebuild registers your `android.package` and `ios.bundleIdentifier` as schemes.
+- **`associatedDomains`** entries are `applinks:<domain>`, with **no** `https://`, path or trailing slash. Putting the protocol in is the mistake Expo's [universal links guide](https://docs.expo.dev/linking/ios-universal-links/) calls out.
+- **`intentFilters`**: I read the config plugin source in `@expo/config-plugins`. `"VIEW"` becomes `android.intent.action.VIEW`, each category gets the `android.intent.category.` prefix, and `autoVerify: true` becomes `android:autoVerify="true"`. Android only verifies filters that have the `VIEW` action, both `BROWSABLE` and `DEFAULT`, and an `http` or `https` scheme ([Android docs](https://developer.android.com/training/app-links/verify-android-applinks)).
+
+These are native changes, so you need a new development build after editing them. Expo recommends development builds over Expo Go for testing links.
+
+## Host apple-app-site-association
+
+iOS looks for the file at exactly `https://<domain>/.well-known/apple-app-site-association`, with no `.json` extension. In a Next.js or Expo Router website, that means `public/.well-known/apple-app-site-association`. Here's the `components` format from [Apple's associated domains docs](https://developer.apple.com/documentation/xcode/supporting-associated-domains):
+
+```json
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": ["ABCDE12345.com.example.myapp"],
+        "components": [
+          {
+            "/": "/orders/*",
+            "comment": "Order detail pages open in the app"
+          },
+          {
+            "/": "/orders/export/*",
+            "exclude": true,
+            "comment": "CSV exports stay in the browser"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Each `appIDs` entry is your Team ID followed by your bundle ID. Apple's rules for hosting the file:
+
+- Serve it over `https://` with a valid certificate and **no redirects**. [TN3155](https://developer.apple.com/documentation/technotes/tn3155-debugging-universal-links) says a 301 or 302 on this path is not supported.
+- Every subdomain in `associatedDomains` needs its own file. `applinks:www.example.com` reads `www.example.com/.well-known/...`, not the file on the root domain.
+- The file must be reachable from any IP address and any user agent. A bot-blocking rule or a geo block on `/.well-known` will break it.
+- Keep it under 128 KB uncompressed.
+
+Apple's current docs don't name a required content type. Serve it as `application/json`, which is also what Apple's own CDN returns.
+
+## Host assetlinks.json
+
+Android reads `https://<domain>/.well-known/assetlinks.json`. The [Android docs](https://developer.android.com/training/app-links/configure-assetlinks) require it to be served with `Content-Type: application/json`, over HTTPS, with no redirects, on every host in your intent filters.
+
+```json
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.example.myapp",
+      "sha256_cert_fingerprints": [
+        "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5"
+      ]
+    }
+  }
+]
+```
+
+Getting the fingerprint wrong is the most common Android failure. If you use **Play App Signing**, Google re-signs your app, so the fingerprint from running `keytool` on your upload key usually won't match the app on users' phones. Take the snippet from Play Console under **Release > Setup > App signing** instead. If EAS manages your credentials, `eas credentials -p android` shows the SHA-256 for your build profile. The array accepts more than one fingerprint, so you can list both the Play signing key and your internal build key.
+
+## How Expo Router turns a URL into a screen
+
+You don't write any linking config in JavaScript. Every file in `src/app` is already a URL, and Expo Router handles incoming links for all of them.
+
+I read how `expo-router` 58 extracts the path and ran its function against a few URLs. For `https` links it drops the origin. For a custom scheme, everything after `://` is treated as the path, so the "host" becomes the first segment:
+
+| Incoming URL | Path Expo Router uses |
+| --- | --- |
+| `https://example.com/orders/123?ref=email` | `orders/123?ref=email` |
+| `myapp://orders/123?ref=email` | `orders/123?ref=email` |
+| `myapp:///orders/123` | `orders/123` |
+
+All three land on `src/app/orders/[id].tsx`. Route params and query params both come from `useLocalSearchParams`:
+
+```tsx
+// src/app/orders/[id].tsx
+import { Text, View } from "react-native";
+import { Redirect, useLocalSearchParams } from "expo-router";
+
+// Order IDs in this example are 1-12 digit numbers.
+const ORDER_ID = /^\d{1,12}$/;
+
+export default function OrderScreen() {
+  const { id, ref } = useLocalSearchParams<{ id: string; ref?: string }>();
+
+  // Anyone can craft a link, so treat every param as untrusted input.
+  if (!ORDER_ID.test(id)) {
+    return <Redirect href="/" />;
+  }
+
+  // Only accept known values for optional tracking params.
+  const source = ref === "email" || ref === "push" ? ref : "unknown";
+
+  return (
+    <View>
+      <Text>Order #{id}</Text>
+      <Text>Opened from: {source}</Text>
+    </View>
+  );
+}
+```
+
+The generic on `useLocalSearchParams` is only a type hint. It doesn't check anything at runtime, which is why the regex is there. Add a `src/app/+not-found.tsx` too, so a link to a page that doesn't exist shows a real screen with a way home.
+
+### Rewriting old or third-party links
+
+If old app versions shared links in a different shape, or a marketing tool sends its own format, rewrite them in `src/app/+native-intent.tsx` with [`redirectSystemPath`](https://docs.expo.dev/router/advanced/native-intent/):
+
+```tsx
+// src/app/+native-intent.tsx
+import type { NativeIntent } from "expo-router";
+
+// Old app versions shared links like myapp://o/123. Send them to /orders/123.
+export const redirectSystemPath: NativeIntent["redirectSystemPath"] = ({ path }) => {
+  try {
+    const url = new URL(path, "myapp://app.home");
+    const segments = url.pathname.split("/").filter(Boolean);
+    // In myapp://o/123, "o" is parsed as the host, so put it back in front.
+    const parts =
+      url.protocol === "myapp:" && url.hostname !== "app.home"
+        ? [url.hostname, ...segments]
+        : segments;
+
+    if (parts[0] === "o" && parts[1]) {
+      return `/orders/${parts[1]}`;
+    }
+    return path;
+  } catch {
+    // Never throw here: an error in this function can crash the app on launch.
+    return "/";
+  }
+};
+```
+
+This file only runs in native apps, and it runs outside your React tree, so it can't see auth state. Keep it to rewriting URLs.
+
+## Testing commands
+
+Custom scheme, iOS Simulator:
+
+```sh
+xcrun simctl openurl booted "myapp://orders/123"
+```
+
+Custom scheme or App Link, Android (the [Android docs](https://developer.android.com/training/app-links/deep-linking) give this syntax):
+
+```sh
+adb shell am start -W -a android.intent.action.VIEW \
+  -d "https://example.com/orders/123" com.example.myapp
+```
+
+Passing the package name forces the intent to your app, so it proves your routing works but not that verification passed. To check verification on Android 12 and later:
+
+```sh
+# Reset link state, re-run verification, then read the result
+adb shell pm set-app-links --package com.example.myapp 0 all
+adb shell pm verify-app-links --re-verify com.example.myapp
+adb shell pm get-app-links com.example.myapp
+```
+
+You want `example.com: verified`. A state of `none` usually means the verifier hasn't finished yet, so wait a minute and run `get-app-links` again. Anything else, such as `legacy_failure` or an error code of 1024 or higher, means it failed.
+
+On iOS, the most honest test is a real device. Paste the link into Notes and long-press it: if universal links work, you'll see an option to open it in your app. Typing the URL into Safari's address bar [never opens the app](https://developer.apple.com/documentation/technotes/tn3155-debugging-universal-links), and neither does tapping a link to the same domain you're already browsing. On a Mac, `sudo swcutil dl -d example.com` checks that the file downloads, and `swcutil verify` checks your patterns against a URL.
+
+## Why links still open the browser
+
+- **A redirect on the file.** `example.com` redirects to `www.example.com`, or HTTP redirects to HTTPS at the CDN layer, and the `.well-known` request gets a 301. Check with `curl -v`.
+- **Apple's CDN has an old copy.** Since iOS 14, devices fetch the AASA from an Apple-managed CDN, not from your server. Apple says devices check for updates about once a week after install and there's no way to invalidate the CDN. To see what Apple currently has cached, fetch `https://app-site-association.cdn-apple.com/a/v1/example.com`. During development, add `?mode=developer` to the entitlement (`applinks:example.com?mode=developer`). That skips the CDN, but only for development-signed builds on a device with Developer Mode on.
+- **Wrong fingerprint.** The Play App Signing key versus the upload key, covered above.
+- **One host fails on older Android.** On Android 11 and lower, your app only becomes the default handler if verification passes for **every** host in your intent filters.
+- **You changed `assetlinks.json` and nothing happened.** Android 15 and later re-verify in the background, which can take up to seven days. Android 14 and lower only pick up changes when the app is installed or updated.
+- **Protocol in `associatedDomains`.** `applinks:https://example.com` silently does nothing.
+
+## Security: a deep link is untrusted input
+
+Anyone can create a link to your app and put it in a message, a QR code or a web page. Treat every param like a query string from the public internet:
+
+- **Validate params** against what you expect (format, length, allowed values) before you use them, as in the order screen above.
+- **Never run an action just because a link opened.** A link to `/invite/abc` should show an invite screen with an "Accept" button, not accept the invite on mount. The same applies to payments, deleting data and changing settings.
+- **Don't let a link replace auth.** Check the session on the screen and let the server decide if the user may do the thing. A token in a URL can leak through screenshots, logs and shared links, so magic-link tokens should be single-use and short-lived, and the server has to verify them.
+- **Don't send users anywhere a param says.** A `?next=` param should only ever be an internal path you check against a list, never a full URL.
+
+The same idea comes up in [keeping API keys out of your React Native app](/blog/react-native-ai-api-key-security): the client is not a trust boundary.
+
+## FAQ
+
+### Do I still need a custom scheme if I set up universal links?
+
+Usually yes. Auth providers often redirect back through a custom scheme, and it's the simplest way to test routes during development. Use `https` links for anything users share.
+
+### Do deep links work in Expo Go?
+
+Only partly. Expo Go uses its own `exp://` scheme and ignores your `scheme` setting, and universal links need your own bundle ID and entitlements. Test with a development build.
+
+### Why does my universal link work on one iPhone and not another?
+
+Each device caches the AASA result from Apple's CDN and checks for updates about once a week. The user may also have chosen to open your domain in Safari, which iOS remembers until they pick the app again from the long-press menu.
+
+### Where do I get the SHA-256 fingerprint for assetlinks.json?
+
+With Play App Signing, copy it from Play Console under Release > Setup > App signing, which shows a ready Digital Asset Links snippet. With EAS-managed credentials, run `eas credentials -p android`.
+
+### Can I change which paths open the app without shipping an update?
+
+You can edit the AASA or `assetlinks.json` at any time, but it reaches devices slowly: about a week through Apple's CDN, up to seven days on Android 15 and later, and only on install or update on Android 14 and lower. Android intent filters are in the manifest, so changing those needs a new build.

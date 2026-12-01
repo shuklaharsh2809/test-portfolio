@@ -1,0 +1,451 @@
+---
+title: 'Offline-First React Native with expo-sqlite: Migrations, an Outbox and Sync'
+summary: >-
+  A practical guide to offline-first React Native apps on Expo SDK 58: expo-sqlite setup, user_version migrations, an outbox table that syncs writes with idempotency keys, and the pitfalls.
+publishedAt: 2026-12-01
+draft: false
+tags:
+  - React Native
+  - Expo
+  - SQLite
+  - Mobile
+cover: /blog/react-native-offline-first-expo-sqlite/cover.jpg
+---
+Most React Native apps treat the network as always there. A screen mounts, it fetches, it shows a spinner, and if the request fails the user sees an error. That's fine until your users work in basements, warehouses, trains or anywhere with one bar of signal.
+
+An offline-first app flips the order. Reads and writes hit a local database first, and a background process syncs with the server when it can. This post walks through how I'd build that today with `expo-sqlite` on Expo SDK 58: opening the database, migrations, a write **outbox** with idempotency keys, connectivity detection, and the mistakes worth avoiding. Every TypeScript snippet below was type-checked with `tsc` against `expo-sqlite@58.0.18`, the version SDK 58 (`expo@58.1.0`) recommends.
+
+![The UI writes to SQLite and an outbox table in one transaction; a sync worker drains the outbox to the server with idempotency keys when the network is reachable, and server data flows back into SQLite](/blog/react-native-offline-first-expo-sqlite/outbox-sync-flow.jpg)
+
+## When offline-first is worth it
+
+Offline-first adds real complexity: a local schema, migrations on user devices, sync code and conflict rules. It's worth it when:
+
+- **Users create data where the network is bad.** Field inspections, delivery proofs, notes, forms.
+- **The app must feel instant.** Writing to a local table and updating the UI right away beats waiting on a round trip.
+- **Losing a write is expensive.** If a user fills a long form and the request fails, a local copy saves them.
+
+It's usually not worth it for apps that are mostly read-only feeds, or where every action needs the server's answer right away (payments, bookings with limited stock). For those, a cache plus good error states is enough.
+
+## What changed in SDK 58
+
+If you've read older guides, one thing to know: **expo-sqlite 58.0.0 removed libSQL support**. The [changelog](https://github.com/expo/expo/blob/sdk-58/packages/expo-sqlite/CHANGELOG.md) says `syncLibSQL()` and the `libSQLOptions` open option are gone, and the `useLibSQL` config plugin property now only warns during prebuild. I confirmed it: importing `syncLibSQL` fails type-checking against 58.0.18. So if you were using libSQL's built-in sync, you now need your own sync layer, which is what this post builds. The same release updated the bundled SQLite to 3.53.3. For the rest of the SDK upgrade, see my [Expo SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide).
+
+Install it with:
+
+```bash
+npx expo install expo-sqlite expo-network expo-crypto
+```
+
+## Open the database and run migrations
+
+The [expo-sqlite docs](https://docs.expo.dev/versions/latest/sdk/sqlite/) recommend `SQLiteProvider` with an `onInit` callback for setup, and SQLite's built-in `PRAGMA user_version` to track which migrations have run. I keep migrations in an append-only array and run each one in its own transaction:
+
+```ts
+// db.ts
+import type { SQLiteDatabase } from "expo-sqlite";
+
+// Append-only. Never edit a migration that has shipped.
+const MIGRATIONS: string[] = [
+  // 1: notes + outbox
+  `
+  CREATE TABLE notes (
+    id TEXT PRIMARY KEY NOT NULL,
+    body TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    server_version INTEGER,
+    deleted INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE TABLE outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    entity TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    op TEXT NOT NULL CHECK (op IN ('upsert', 'delete')),
+    payload TEXT NOT NULL,
+    base_version INTEGER,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+  );
+  `,
+  // 2: index for listing
+  `CREATE INDEX notes_updated_at ON notes (updated_at DESC);`,
+];
+
+export async function migrate(db: SQLiteDatabase): Promise<void> {
+  await db.execAsync("PRAGMA journal_mode = WAL");
+
+  const row = await db.getFirstAsync<{ user_version: number }>(
+    "PRAGMA user_version"
+  );
+  const current = row?.user_version ?? 0;
+
+  for (let v = current; v < MIGRATIONS.length; v++) {
+    const sql = MIGRATIONS[v]!;
+    await db.withTransactionAsync(async () => {
+      await db.execAsync(sql);
+      await db.execAsync(`PRAGMA user_version = ${v + 1}`);
+    });
+  }
+}
+```
+
+Two details matter here. WAL mode is set outside a transaction, because SQLite can't switch journal modes inside one, and the docs recommend WAL for general performance. And the version bump sits inside the same transaction as the schema change. I checked this with the `sqlite3` CLI: when a transaction that sets `user_version` rolls back, the version rolls back too. A half-applied migration can't leave a device stuck on a version it never reached.
+
+Then wrap the app:
+
+```tsx
+// App.tsx
+import { Suspense } from "react";
+import { Text } from "react-native";
+import { SQLiteProvider } from "expo-sqlite";
+import { migrate } from "./db";
+import { NotesScreen } from "./NotesScreen";
+
+export default function App() {
+  return (
+    <Suspense fallback={<Text>Loading…</Text>}>
+      <SQLiteProvider
+        databaseName="app.db"
+        onInit={migrate}
+        options={{ enableChangeListener: true }}
+        useSuspense
+      >
+        <NotesScreen />
+      </SQLiteProvider>
+    </Suspense>
+  );
+}
+```
+
+Any component below can now call `useSQLiteContext()` to get the `SQLiteDatabase`. Outside React, `openDatabaseAsync(name, options?, directory?)` returns the same object.
+
+## The current API, in one table
+
+These are the methods I use most, with signatures taken from the package's `.d.ts` files:
+
+| API | What it does |
+| --- | --- |
+| `runAsync(sql, ...params)` | Writes. Returns `{ lastInsertRowId, changes }` |
+| `getFirstAsync<T>(sql, ...params)` | First row or `null` |
+| `getAllAsync<T>(sql, ...params)` | All rows as an array |
+| `getEachAsync<T>(sql, ...params)` | Async iterator, one row at a time |
+| `withTransactionAsync(task)` | Transaction on the shared connection |
+| `withExclusiveTransactionAsync(task: (txn) => …)` | Transaction on its own connection |
+| `prepareAsync(sql)` | Prepared statement: `executeAsync`, then `finalizeAsync` |
+| `addDatabaseChangeListener(listener)` | Fires on row changes; needs `enableChangeListener: true` |
+
+Params can be positional (`?`) or named (`$id`) with an object. There is no `useLiveQuery` hook in expo-sqlite itself (`tsc` rejects the import); for reactive reads you combine a query with `addDatabaseChangeListener`, shown below.
+
+The transaction difference is important. The docs explain that with `withTransactionAsync`, **any** query that runs on the database while the transaction is open is included in it, even code outside your callback. `withExclusiveTransactionAsync` avoids that by running only the `txn` queries in the transaction, on a new connection. The tradeoff, per the docs: connection settings like `PRAGMA foreign_keys = ON` don't apply inside it. If you rely on foreign keys, use `withTransactionAsync`. In migrations I use the plain version because nothing else runs before `onInit` finishes.
+
+## Write locally and to the outbox, atomically
+
+The core of the pattern: every user write updates the local row **and** appends an outbox entry in the same transaction. Either both happen or neither does.
+
+```ts
+// notes.ts
+import type { SQLiteDatabase } from "expo-sqlite";
+import { randomUUID } from "expo-crypto";
+
+export type Note = {
+  id: string;
+  body: string;
+  updated_at: number;
+  server_version: number | null;
+};
+
+export async function saveNote(
+  db: SQLiteDatabase,
+  input: { id?: string; body: string }
+): Promise<string> {
+  const id = input.id ?? randomUUID();
+  const now = Date.now();
+
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    await txn.runAsync(
+      `INSERT INTO notes (id, body, updated_at) VALUES ($id, $body, $now)
+       ON CONFLICT (id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at`,
+      { $id: id, $body: input.body, $now: now }
+    );
+    const current = await txn.getFirstAsync<{ server_version: number | null }>(
+      "SELECT server_version FROM notes WHERE id = ?",
+      id
+    );
+    await txn.runAsync(
+      `INSERT INTO outbox (idempotency_key, entity, entity_id, op, payload, base_version)
+       VALUES (?, 'note', ?, 'upsert', ?, ?)`,
+      randomUUID(),
+      id,
+      JSON.stringify({ id, body: input.body, updatedAt: now }),
+      current?.server_version ?? null
+    );
+  });
+
+  return id;
+}
+```
+
+The client generates the note's ID, so a note created offline has a stable identity before the server has ever seen it. Each outbox row also gets its own idempotency key, generated once and stored. That's the key part: a retry sends the **same** key, so the server can recognise a request it already applied. I covered the server side of this in detail in [making tool calls safe to retry](/blog/ai-agent-tool-call-retries-idempotency); the same `runOnce` idea applies to a mobile sync endpoint.
+
+## Drain the outbox
+
+The sync worker sends outbox rows in order, one at a time:
+
+```ts
+// sync.ts
+import type { SQLiteDatabase } from "expo-sqlite";
+
+type OutboxRow = {
+  seq: number;
+  idempotency_key: string;
+  entity: string;
+  entity_id: string;
+  op: "upsert" | "delete";
+  payload: string;
+  base_version: number | null;
+  attempts: number;
+};
+
+type ServerNote = { id: string; body: string; updatedAt: number; version: number };
+
+const API = "https://api.example.com";
+let flushing = false;
+
+export async function flushOutbox(db: SQLiteDatabase): Promise<void> {
+  if (flushing) return; // one flush at a time
+  flushing = true;
+  try {
+    while (true) {
+      const row = await db.getFirstAsync<OutboxRow>(
+        "SELECT * FROM outbox WHERE next_attempt_at <= ? ORDER BY seq LIMIT 1",
+        Date.now()
+      );
+      if (!row) return;
+
+      let res: Response;
+      try {
+        res = await fetch(`${API}/${row.entity}s/${row.entity_id}`, {
+          method: row.op === "delete" ? "DELETE" : "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            "Idempotency-Key": row.idempotency_key,
+            ...(row.base_version != null && { "If-Match": String(row.base_version) }),
+          },
+          body: row.op === "delete" ? undefined : row.payload,
+        });
+      } catch (err) {
+        await scheduleRetry(db, row, String(err));
+        return; // offline or flaky: stop, keep order
+      }
+
+      if (res.ok || res.status === 409) {
+        // 2xx: server accepted. 409: server kept its copy. Either way, take the server's row.
+        const server = (await res.json()) as ServerNote;
+        await db.withExclusiveTransactionAsync(async (txn) => {
+          await txn.runAsync("DELETE FROM outbox WHERE seq = ?", row.seq);
+          const pending = await txn.getFirstAsync<{ n: number }>(
+            "SELECT COUNT(*) AS n FROM outbox WHERE entity_id = ?",
+            row.entity_id
+          );
+          if ((pending?.n ?? 0) === 0) {
+            await txn.runAsync(
+              "UPDATE notes SET body = ?, updated_at = ?, server_version = ? WHERE id = ?",
+              server.body,
+              server.updatedAt,
+              server.version,
+              server.id
+            );
+          }
+        });
+      } else if (res.status >= 500 || res.status === 429) {
+        await scheduleRetry(db, row, `HTTP ${res.status}`);
+        return;
+      } else {
+        // Other 4xx: retrying will not help. Park it for a human or a bug report.
+        await db.runAsync(
+          "UPDATE outbox SET next_attempt_at = ?, last_error = ? WHERE seq = ?",
+          Number.MAX_SAFE_INTEGER,
+          `HTTP ${res.status}`,
+          row.seq
+        );
+      }
+    }
+  } finally {
+    flushing = false;
+  }
+}
+
+async function scheduleRetry(db: SQLiteDatabase, row: OutboxRow, error: string) {
+  const attempts = row.attempts + 1;
+  const backoff = Math.min(2 ** attempts * 1000, 5 * 60 * 1000);
+  const jitter = Math.random() * 1000;
+  await db.runAsync(
+    "UPDATE outbox SET attempts = ?, next_attempt_at = ?, last_error = ? WHERE seq = ?",
+    attempts,
+    Date.now() + backoff + jitter,
+    error,
+    row.seq
+  );
+}
+```
+
+This assumes a server contract you control: `PUT` is idempotent per `Idempotency-Key`, it checks `If-Match` against the current version, and it returns the current row both on success and on a `409`. The worker stops at the first network or server failure instead of skipping ahead, so writes to the same note never arrive out of order. If a newer local edit is still queued, it doesn't overwrite the local row with the server's copy.
+
+## Conflicts: pick a rule on purpose
+
+Two devices edit the same note offline. Someone has to win.
+
+| Strategy | How it works | Good for |
+| --- | --- | --- |
+| Last-write-wins | Newest `updatedAt` wins | Personal data, low-stakes fields |
+| Server-authoritative | Server rejects stale `base_version` with 409, client takes server copy | Shared records, anything with business rules |
+| Field-level merge | Merge per field, flag true clashes for the user | Collaborative forms |
+
+The code above is server-authoritative. Last-write-wins is simpler but trusts device clocks, which can be wrong. Whatever you pick, decide it before you ship: changing conflict rules later means changing them on devices that are already in the field.
+
+For pulling changes down, a prepared statement inside one transaction keeps bulk writes fast, and the `WHERE NOT EXISTS` guard skips rows that still have local edits queued:
+
+```ts
+// pull.ts
+import type { SQLiteDatabase } from "expo-sqlite";
+
+type ServerNote = { id: string; body: string; updatedAt: number; version: number };
+
+export async function applyServerNotes(db: SQLiteDatabase, notes: ServerNote[]) {
+  await db.withExclusiveTransactionAsync(async (txn) => {
+    const stmt = await txn.prepareAsync(
+      `INSERT INTO notes (id, body, updated_at, server_version)
+       VALUES ($id, $body, $updatedAt, $version)
+       ON CONFLICT (id) DO UPDATE SET
+         body = excluded.body,
+         updated_at = excluded.updated_at,
+         server_version = excluded.server_version
+       WHERE NOT EXISTS (SELECT 1 FROM outbox WHERE entity_id = excluded.id)`
+    );
+    try {
+      for (const n of notes) {
+        await stmt.executeAsync({
+          $id: n.id,
+          $body: n.body,
+          $updatedAt: n.updatedAt,
+          $version: n.version,
+        });
+      }
+    } finally {
+      await stmt.finalizeAsync();
+    }
+  });
+}
+```
+
+I ran this upsert against SQLite 3.54 with the `sqlite3` CLI: a note with a pending outbox entry kept its local body, and a note without one took the server's version. The docs say to always call `finalizeAsync()`, ideally in a `finally` block.
+
+## Detecting connectivity
+
+SDK 58 ships both [`expo-network`](https://docs.expo.dev/versions/latest/sdk/network/) and [`@react-native-community/netinfo`](https://docs.expo.dev/versions/latest/sdk/netinfo/) (12.0.1). I use `expo-network` here: `getNetworkStateAsync()`, `addNetworkStateListener()` and a `useNetworkState()` hook. One catch from its docs: on iOS, `isInternetReachable` is always the same as `isConnected`, so "connected" doesn't mean your API is reachable. Treat connectivity as a hint to try, not a guarantee, and let failed requests fall through to the retry path.
+
+```ts
+// useSync.ts
+import { useEffect } from "react";
+import { AppState } from "react-native";
+import { useSQLiteContext } from "expo-sqlite";
+import { addNetworkStateListener, getNetworkStateAsync } from "expo-network";
+import { flushOutbox } from "./sync";
+
+export function useSync() {
+  const db = useSQLiteContext();
+
+  useEffect(() => {
+    const tryFlush = async () => {
+      const state = await getNetworkStateAsync();
+      if (state.isInternetReachable === false) return;
+      flushOutbox(db).catch((e) => console.warn("sync failed", e));
+    };
+
+    tryFlush();
+    const net = addNetworkStateListener((s) => {
+      if (s.isConnected && s.isInternetReachable !== false) tryFlush();
+    });
+    const app = AppState.addEventListener("change", (s) => {
+      if (s === "active") tryFlush();
+    });
+    const timer = setInterval(tryFlush, 30_000);
+
+    return () => {
+      net.remove();
+      app.remove();
+      clearInterval(timer);
+    };
+  }, [db]);
+}
+```
+
+Network changes, app foreground and a timer cover the common cases. The timer matters because backoff schedules a retry for later, and nothing else would wake the worker up.
+
+## Reactive reads with the change listener
+
+Because the provider opened the database with `enableChangeListener: true`, the UI can re-query when a table changes, whether the write came from the user or from sync:
+
+```ts
+// useNotes.ts
+import { useCallback, useEffect, useState } from "react";
+import { addDatabaseChangeListener, useSQLiteContext } from "expo-sqlite";
+import type { Note } from "./notes";
+
+export function useNotes() {
+  const db = useSQLiteContext();
+  const [notes, setNotes] = useState<Note[]>([]);
+
+  const load = useCallback(async () => {
+    setNotes(
+      await db.getAllAsync<Note>(
+        "SELECT id, body, updated_at, server_version FROM notes WHERE deleted = 0 ORDER BY updated_at DESC LIMIT 200"
+      )
+    );
+  }, [db]);
+
+  useEffect(() => {
+    load();
+    const sub = addDatabaseChangeListener((e) => {
+      if (e.tableName === "notes") load();
+    });
+    return () => sub.remove();
+  }, [load]);
+
+  return notes;
+}
+```
+
+The event fires per changed row, so a bulk pull can trigger many reloads. In a real app I'd debounce `load`.
+
+## Pitfalls
+
+- **Don't block the JS thread.** Every `*Sync` method (`getAllSync`, `withTransactionSync` and friends) carries the same docs warning: heavy work can block the JavaScript thread. Use the async versions for anything bigger than a tiny lookup.
+- **Batch writes in transactions.** Hundreds of separate inserts are far slower than one transaction with a prepared statement.
+- **Don't load everything.** Use `LIMIT`, paging or `getEachAsync` for large tables, and render with a virtualized list (see [fixing slow FlatLists](/blog/react-native-slow-list-flatlist-flashlist)).
+- **Watch the shared transaction.** With `withTransactionAsync`, unrelated queries that run during the transaction join it, and roll back with it. Prefer the exclusive version for app writes.
+- **Schema changes in OTA updates.** Migrations are JavaScript, so an EAS Update can ship them. But EAS Update supports [rolling back](https://docs.expo.dev/eas-update/rollbacks/) to an earlier update or the embedded one, and that older JS will then run against a newer schema. Keep migrations additive (new tables, new nullable columns), never rename or drop in the same release, and make old code tolerate columns it doesn't know.
+
+## FAQ
+
+### Does expo-sqlite still support libSQL or Turso sync in SDK 58?
+
+No. expo-sqlite 58.0.0 removed libSQL support, including `syncLibSQL()` and the `libSQLOptions` option. You need your own sync layer, such as the outbox pattern in this post.
+
+### Should I use withTransactionAsync or withExclusiveTransactionAsync?
+
+Use `withExclusiveTransactionAsync` for app writes, so unrelated queries can't slip into your transaction. Use `withTransactionAsync` when you need connection settings like `PRAGMA foreign_keys = ON`, which don't apply on the exclusive connection.
+
+### Is there a useLiveQuery hook in expo-sqlite?
+
+Not in expo-sqlite itself. Open the database with `enableChangeListener: true` and re-run your query from `addDatabaseChangeListener`, as in the `useNotes` hook above.
+
+### Why do I need idempotency keys if I already have retries?
+
+Retries are what create duplicates. If a request succeeds but the response is lost, the client sends it again; a stored idempotency key lets the server recognise the repeat and return the first result instead of applying it twice.
+
+### expo-network or NetInfo?
+
+Both are part of SDK 58. `expo-network` covers the basics (state, listener, hook). Either way, connectivity is only a hint: on iOS, `expo-network` reports internet reachability as the same value as `isConnected`, so always handle failed requests.
