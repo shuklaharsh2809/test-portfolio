@@ -1,0 +1,105 @@
+---
+title: 'Android Developer Verification Goes Global in January 2027: A Checklist for React Native Teams'
+summary: >-
+  From January 2027, Android starts blocking installs of apps from unverified developers worldwide. What it means for Play apps, test APKs and EAS builds, and what to do this month.
+publishedAt: 2026-12-01
+draft: false
+tags:
+  - Android
+  - React Native
+  - Expo
+  - Mobile
+cover: /blog/android-developer-verification-2027-react-native/cover.jpg
+---
+On November 19, Google announced that **Android developer verification goes global in January 2027**. On certified Android devices, apps from developers who haven't verified their identity and registered their apps will stop installing, starting with Google Play and six other big app stores, then expanding to **all installation sources** over several months.
+
+If you ship on Google Play, you're probably fine already. If you share APKs with testers, clients or users outside Play, you may not be. Here's what changes, the cases React Native and Expo teams should check, and a checklist for this month. Everything below comes from Google's [announcement](https://developer.android.com/blog/posts/android-developer-verification-2027), the [verification site](https://developer.android.com/developer-verification) and its [FAQ](https://developer.android.com/developer-verification/guides/faq).
+
+![Who needs to act for Android developer verification: Play apps with Play App Signing are registered automatically; APKs you sign and share yourself need their package and signing key registered; ADB installs are unaffected; enforcement starts January 2027 with seven stores and expands to all installation sources](/blog/android-developer-verification-2027-react-native/who-needs-to-act.jpg)
+
+## What's changing, and when
+
+- **September 30, 2026:** protections went live for users installing from participating stores in **Brazil, Indonesia, Singapore and Thailand**.
+- **January 2027:** the global rollout begins with seven app distributors: **Google Play, Galaxy Store, Honor, Oppo, Xiaomi, Transsion and Vivo**.
+- **The following months:** protections gradually expand to all countries and **all installation sources** on certified Android devices, which includes APKs downloaded from a website or a link.
+
+It applies to certified devices running **Android 8 (API level 26) or higher**, and it's delivered through Google Play services, so it doesn't depend on an OS update.
+
+Verification has two parts: **verifying your identity** as a developer (an individual or an organization) and **registering your apps**, meaning each package name together with the signing key that proves you own it.
+
+## Who's already covered
+
+**Apps on Google Play using Play App Signing are registered automatically.** Google already holds the signing key, so it can confirm ownership. Google says registered apps already cover over 99% of Android app installs.
+
+Still, don't assume. In Play Console, open the **Android developer verification** page and check that every app shows as registered.
+
+## Where React Native and Expo teams get caught
+
+### Test APKs you sign yourself
+
+This is the one I'd check first. With Play App Signing, the app users download from Play is signed by Google's **app signing key**. But the APKs you build and share yourself (for QA, client reviews, Firebase App Distribution, or an EAS internal distribution link) are signed with **your own key**.
+
+Expo's docs put it plainly: `eas build` produces an `.apk` or `.aab` "signed with the keystore currently associated with your application", which, if you use Play App Signing, is normally your **upload key**, not Google's app signing key. Once enforcement reaches sideloaded installs, an APK signed with a key that isn't registered for that package may stop installing for your testers.
+
+Two ways to handle it:
+
+- **Register that key too.** The Android Developer Console lets you add and verify **multiple signing keys for a single package**.
+- **Distribute test builds through Play's testing tracks** instead of raw APKs. Those are signed by Google's registered key.
+
+To see which certificate an APK is signed with:
+
+```bash
+keytool -printcert -jarfile app-release.apk
+```
+
+Compare its SHA-256 fingerprint with the keys registered for your package. If you use EAS, `eas credentials` shows the keystore for your project.
+
+### Apps distributed only outside Play
+
+Direct downloads, enterprise portals for unmanaged devices, alternative stores: create an **Android Developer Console** account, verify your identity, and register each package and key. A full distribution account costs **$25**, similar to Play's registration fee.
+
+### Client apps under NDA
+
+A common agency worry: Google says verification "does not collect information about the app content or functionality", so registering a package name doesn't expose what the app does. Your client should still own the developer account the app is registered under, the same as their Play account.
+
+## What doesn't change
+
+- **Local development.** Installs over **ADB** aren't affected: `npx expo run:android`, `npx react-native run-android`, Android Studio, and `adb install` all work as before. There's no waiting period for ADB.
+- **Managed enterprise devices.** Apps distributed through your organization's store to managed devices don't need verification (Google still recommends registering them).
+- **Students and hobbyists** can use a free **limited distribution account** to share apps with up to **50 devices**, with no government ID or fee.
+- **Power users** can install unregistered apps through a one-time **advanced flow**: developer mode, a check that no one is coaching them, a restart, a 24-hour wait, then biometric confirmation. Don't make your users depend on this; it's deliberately slow.
+
+One sharp edge: Google says unregistered apps can only be installed **or updated** through the advanced flow or ADB, so otherwise **updates to unregistered apps fail**. If you ship APK updates outside Play, register before your users get stuck on an old version.
+
+## Checklist for this month
+
+1. **Verify your identity** in Play Console (if you publish on Play) or the Android Developer Console (if you don't). Organizations need a **D-U-N-S number**, which is free but can take **up to 28 days**, so start now if you don't have one.
+2. **Check every app's registration status** in Play Console's Android developer verification page.
+3. **List every place you distribute APKs outside Play**: EAS internal distribution, Firebase App Distribution, your website, client portals.
+4. **Check the signing key** of those APKs with `keytool -printcert -jarfile`, and register any key that isn't registered.
+5. **Back up your signing keys.** Google is explicit: "If you lose your signing key you won't be able to register your packages."
+6. **For many apps, automate it.** The Android Developer ID Status API checks registration, and the Android Developer Console API registers packages and keys from CI.
+
+For most Play-only apps, this takes a few minutes. Google says registering an app takes less than ten minutes. The work is in finding the builds that don't go through Play, before your testers find them for you.
+
+## FAQ
+
+### When does Android developer verification start globally?
+
+The global rollout begins in January 2027 with Google Play, Galaxy Store, Honor, Oppo, Xiaomi, Transsion and Vivo, then expands to all countries and installation sources over several months. It started on September 30, 2026 for participating stores in Brazil, Indonesia, Singapore and Thailand.
+
+### Do I need to do anything if my app is on Google Play?
+
+If you use Play App Signing, your app is registered automatically. Check its status in Play Console, and register any apps or signing keys you use to distribute outside Play.
+
+### Will sideloaded APKs stop working?
+
+Once protections reach all installation sources, installing or updating an app from an unverified developer requires the user to enable the advanced flow, or to use ADB. Apps registered by verified developers install normally.
+
+### Does developer verification affect React Native development builds?
+
+Not when you install them over ADB, which is what `npx expo run:android` and `npx react-native run-android` do. Builds you share as APK files with testers need their package and signing key registered once enforcement covers sideloaded installs.
+
+### How much does Android developer verification cost?
+
+Developers on Google Play use their Play Console account. Developers distributing only outside Play pay a $25 fee for a full distribution account in the Android Developer Console; limited distribution accounts (up to 50 devices) are free.

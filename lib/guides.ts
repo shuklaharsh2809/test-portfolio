@@ -60,6 +60,7 @@ export const guides: readonly Guide[] = [
           "ship-react-native-app-twice-a-week",
           "expo-sdk-58-upgrade-guide",
           "react-native-0-89-whats-new",
+          "android-developer-verification-2027-react-native",
           "how-to-review-ai-generated-code",
         ],
       },
