@@ -1,0 +1,261 @@
+---
+title: 'Expo OTA Updates in Production: Runtime Versions, Rollouts and Rollbacks'
+summary: >-
+  A practical guide to shipping over-the-air updates safely with Expo and EAS Update on SDK 58: runtime versions, channels, staged rollouts, rollbacks, in-app checks and a release checklist.
+publishedAt: 2026-12-01
+draft: false
+tags:
+  - Expo
+  - React Native
+  - Mobile
+  - Releases
+cover: /blog/expo-eas-update-ota-updates-guide/cover.jpg
+---
+Over-the-air (OTA) updates are the fastest way to fix a JavaScript bug in a mobile app: no store review, no waiting for users to update. They are also the fastest way to break every installed copy of your app at once, because a bad update reaches everyone who opens the app.
+
+This guide covers how to use EAS Update (the docs now call it Expo Update) safely in production on Expo SDK 58: what can and can't ship OTA, how runtime versions keep updates compatible with builds, staged rollouts, rollbacks, checking for updates in the app, and the checklist I'd use before every publish. Every command and API here comes from Expo's current docs and EAS CLI 27.11.0.
+
+![The OTA release flow: a store build fixes the native layer and runtime version, an update is published to a channel's branch, rolled out to a small percentage while crash rates are watched, then finished at 100% or rolled back to the previous update or the embedded build](/blog/expo-eas-update-ota-updates-guide/ota-release-flow.jpg)
+
+## What can and can't ship over the air
+
+Expo's [runtime versions guide](https://docs.expo.dev/eas-update/runtime-versions/) describes a build as two layers: a native layer compiled into the binary, and an update layer that can be swapped for any compatible update. An update replaces the update layer only.
+
+| Ships OTA | Needs a new store build |
+| --- | --- |
+| JavaScript and TypeScript changes | Adding or upgrading a library with native code |
+| Styles, copy, layouts | Expo SDK or React Native upgrades |
+| Images, fonts and other bundled assets | New permissions, entitlements, `Info.plist` / manifest changes |
+| Bug fixes in your own JS logic | Config plugin changes, app icon, splash screen |
+
+The dangerous case is an update that calls native code the build doesn't have. The docs give the example of an update that uses a newly installed `expo-camera` while the build still has the old runtime version: the app accepts the update, and then calls code that doesn't exist.
+
+One trap that isn't native at all: Metro inlines `EXPO_PUBLIC_*` variables into the bundle at publish time. The [error recovery docs](https://docs.expo.dev/eas-update/error-recovery/) list missing publish-time config as a frequent cause of updates that fail to launch. On SDK 55 and later, `eas update` [requires the `--environment` flag](https://docs.expo.dev/eas/environment-variables/usage/), so the update uses the same EAS environment variables as the build. Use the same environment you built with.
+
+## Runtime versions: the compatibility guard
+
+An update is only delivered to a build when the platform and the runtime version [match exactly](https://docs.expo.dev/eas-update/how-it-works/). The `runtimeVersion` you choose is what stops a JS-only update from landing on a build it can't run on.
+
+The [expo-updates docs](https://docs.expo.dev/versions/v58.0.0/sdk/updates/) list three policies, plus a manual string:
+
+| Policy | Runtime version comes from | Risk |
+| --- | --- | --- |
+| `appVersion` | `version` in the app config | You forget to bump `version` after a native change |
+| `nativeVersion` | `version` plus `buildNumber` / `versionCode` | You have to manage build numbers by hand |
+| `fingerprint` | A hash of everything that can affect the native runtime | More builds, but incompatible updates become very unlikely |
+| Manual (`"1.0.0"`) | Whatever you write | Entirely on you |
+
+```json
+{
+  "expo": {
+    "runtimeVersion": { "policy": "fingerprint" }
+  }
+}
+```
+
+The docs don't fully agree on which to pick. The [deployment guide](https://docs.expo.dev/eas-update/deployment/) still recommends `appVersion` and calls `fingerprint` experimental. The runtime versions page recommends `fingerprint` if you want incompatible updates to be "extremely unlikely". My reading: `appVersion` is fine if every store release bumps `version` and nobody adds native code between releases. If a release can pick up a native change without a version bump, `fingerprint` removes that human step.
+
+### What changed in SDK 58: the `balanced` preset
+
+SDK 58 made `balanced` the default [`@expo/fingerprint` preset](https://docs.expo.dev/versions/latest/sdk/fingerprint/) ([changelog](https://expo.dev/changelog/sdk-58), PR #47668). It ignores common cases like bumping `version` in `app.json`, and it hashes native modules by package name and version instead of their files. The other presets are `strict` (the old behavior, where even a version bump changes the fingerprint) and `relaxed` (also ignores app identity, such as icons and bundle identifiers).
+
+The result is fewer unnecessary rebuilds. The trade-off to understand: since native modules are hashed by name and version, a change you make *inside* `node_modules` (for example a patch to a library's native code) may no longer change the fingerprint. If your team patches native code that way, switch back to `strict` in `fingerprint.config.js`:
+
+```js
+/** @type {import('@expo/fingerprint').Config} */
+module.exports = {
+  preset: "strict",
+};
+```
+
+To see why two fingerprints differ, use [`eas fingerprint:compare`](https://github.com/expo/eas-cli/blob/main/packages/eas-cli/README.md), for example `eas fingerprint:compare --build-id <BUILD-ID> --environment production` to compare a store build against your working tree. Also note a [documented limitation](https://docs.expo.dev/versions/latest/sdk/fingerprint/#limitations): changes inside a raw config plugin function don't change the hash if the function name stays the same.
+
+## Channels and branches
+
+Every build has a **channel** baked in at build time, set per profile in `eas.json`. Updates are published to **branches**, which are ordered lists of updates, like Git branches. A channel points at a branch, by default the one with the same name ([how it works](https://docs.expo.dev/eas-update/how-it-works/)).
+
+The simplest setup, which the deployment guide recommends for most apps, is to ignore branches: `production` and `staging` channels, each pointing at a branch of the same name. Make a staging build with the same runtime as every production build, publish to staging first, then promote the exact same bundle:
+
+```bash
+eas update --channel staging --environment production --message "Fix checkout total rounding"
+# test on the staging build, then promote the same bundle
+eas update:republish --channel staging --destination-channel production
+```
+
+Republishing avoids a second bundle that could differ from what you tested. It only holds if staging and production share environment variables and code signing, as the deployment guide points out.
+
+Two more commands worth knowing from the [channel docs](https://docs.expo.dev/eas-update/eas-cli/): `eas channel:protect production` limits publishing to members with the Release Manager, Admin or Owner role, and `eas channel:pause production` stops serving new updates without publishing anything; clients keep what they have.
+
+## Staged rollouts
+
+Never send a production update to 100% straight away. Per-update [rollouts](https://docs.expo.dev/eas-update/rollouts/) work like this:
+
+```bash
+# publish to 10% of users on this branch and runtime version
+eas update --channel production --environment production \
+  --message "Fix crash on profile screen" --rollout-percentage 10
+
+# check launches, crashes and unique users for the update group
+eas update:insights <GROUP-ID> --days 1
+
+# widen the rollout
+eas update:edit <GROUP-ID> --rollout-percentage 50
+
+# or cancel it and restore the previous update
+eas update:revert-update-rollout --group <GROUP-ID>
+```
+
+Rules from the docs that matter under pressure:
+
+- Only one rollout can be in progress per branch, platform and runtime version.
+- If a rollout is active, a plain `eas update` to the same target stops without publishing. Add `--force-end-active-rollout` (EAS CLI 24.9.0+) to replace it with a fix.
+- You can't replace a rollout with another rollout. Finish or revert it first.
+
+Branch-based rollouts (`eas channel:rollout`) also exist, for moving a share of a channel to a different branch. Most apps don't need them.
+
+## Rollbacks
+
+There are two kinds, per the [rollback docs](https://docs.expo.dev/eas-update/rollbacks/):
+
+```bash
+# republish the update before the bad one (or the embedded build if there is none)
+eas update:rollback <GROUP-ID>
+
+# tell clients to drop downloaded updates and run the code embedded in the build
+eas update:roll-back-to-embedded --channel production --runtime-version <RUNTIME-VERSION>
+```
+
+`eas update:republish --group <GROUP-ID>` lets you pick any earlier known-good update instead.
+
+Before rolling back, check one thing the error recovery docs stress: if the bad update changed persistent data (AsyncStorage, files, a local database) in a way old code can't read, rolling back can break things again. In that case, fix forward.
+
+## Checking for updates in the app
+
+By default `expo-updates` checks on launch (`checkAutomatically: ON_LOAD`), downloads in the background, and applies the update on the next cold start. With `fallbackToCacheTimeout` at its default of `0`, launch never waits for the network. For most apps that default is right.
+
+The [API docs](https://docs.expo.dev/versions/v58.0.0/sdk/updates/) suggest also checking when the app returns to the foreground, and not polling in a loop. This hook does that, and lets the UI offer a restart once an update has downloaded. I type-checked it with `tsc` against `expo-updates@58.0.23`, the version SDK 58 bundles:
+
+```ts
+import { useEffect } from "react";
+import { AppState } from "react-native";
+import * as Updates from "expo-updates";
+
+async function checkAndDownload() {
+  // The Updates API only works in release builds with expo-updates enabled.
+  if (__DEV__ || !Updates.isEnabled) return;
+
+  try {
+    const result = await Updates.checkForUpdateAsync();
+    // A rollback to the embedded build is also something to download.
+    if (result.isAvailable || result.isRollBackToEmbedded) {
+      await Updates.fetchUpdateAsync();
+    }
+  } catch (error) {
+    // Offline, timeouts, rate limits: normal on mobile. Log, never crash.
+    console.warn("OTA update check failed", error);
+  }
+}
+
+export function useOtaUpdates() {
+  const { isUpdatePending, downloadedUpdate } = Updates.useUpdates();
+
+  useEffect(() => {
+    // expo-updates already checks on cold start (checkAutomatically: ON_LOAD).
+    // Also check when the app comes back to the foreground.
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state === "active") void checkAndDownload();
+    });
+    return () => sub.remove();
+  }, []);
+
+  return {
+    isUpdatePending,
+    downloadedUpdate,
+    // Call this from a "Restart to update" button or another safe moment.
+    applyUpdate: () => Updates.reloadAsync(),
+  };
+}
+```
+
+Don't call `reloadAsync()` in the middle of a form or a payment. The docs also warn not to put logic after `await Updates.reloadAsync()`, because there's no guarantee it runs.
+
+## Errors and emergency launches
+
+`expo-updates` has built-in [error recovery](https://docs.expo.dev/eas-update/error-recovery/). If a new update throws a fatal error before its first screen renders, it's marked as failed on that device, the app checks for a newer update for up to 5 seconds, and otherwise falls back to the last update that launched successfully. Errors after the first render only trigger a fix-forward check, and errors more than 10 seconds after first render aren't caught at all. The docs say plainly not to rely on this; it exists so a bad update can't brick the app.
+
+When the library has to fall back to the build's embedded bundle, `Updates.isEmergencyLaunch` is `true`. Report it, along with errors from the update log, so you hear about failures before users do:
+
+```ts
+import * as Updates from "expo-updates";
+
+type Report = (event: string, data: Record<string, unknown>) => void;
+
+export async function reportUpdateHealth(report: Report) {
+  if (__DEV__ || !Updates.isEnabled) return;
+
+  const context = {
+    updateId: Updates.updateId,
+    channel: Updates.channel,
+    runtimeVersion: Updates.runtimeVersion,
+    isEmbeddedLaunch: Updates.isEmbeddedLaunch,
+  };
+
+  // expo-updates fell back to the build's embedded bundle at launch.
+  if (Updates.isEmergencyLaunch) {
+    report("ota_emergency_launch", {
+      ...context,
+      reason: Updates.emergencyLaunchReason,
+    });
+  }
+
+  // Errors expo-updates recorded in the last 24 hours (the maximum).
+  const entries = await Updates.readLogEntriesAsync(24 * 60 * 60 * 1000);
+  for (const entry of entries) {
+    if (
+      entry.level === Updates.UpdatesLogEntryLevel.ERROR ||
+      entry.level === Updates.UpdatesLogEntryLevel.FATAL
+    ) {
+      report("ota_log_error", { ...context, code: entry.code, message: entry.message });
+    }
+  }
+}
+```
+
+Tagging every analytics event and crash with `updateId` and `channel` is what lets you tie a crash spike to one update group. Also upload source maps with `eas update --upload-source-maps`, so stack traces from an update can be symbolicated.
+
+## How this fits a twice-weekly release cycle
+
+With the team at Appeneure we ship a production app on a [twice-weekly release cycle](/blog/ship-react-native-app-twice-a-week). With store releases that frequent, I see OTA as a tool for hotfixes between releases, not a second release train. Give each store build its own runtime version, and publish a fix only to the runtime versions that actually have the bug. After a native upgrade like [Expo SDK 58](/blog/expo-sdk-58-upgrade-guide), the new store build starts a new runtime, and updates for older builds have to be published from code that still matches them.
+
+## Release checklist
+
+- The change is JS and assets only. If you use `fingerprint`, the fingerprint matches the store build (`eas fingerprint:compare`).
+- `--environment` matches the build's environment; `EXPO_PUBLIC_*` values are correct.
+- Published to staging first and tested on a staging build with the same runtime version.
+- Promoted with `eas update:republish --destination-channel production`, not rebuilt.
+- Started with `--rollout-percentage` (10% or less), with source maps uploaded.
+- Crash rate checked with `eas update:insights` and your crash reporter before widening.
+- A rollback target is known, and the update doesn't migrate persistent data in a way old code can't read.
+- The production channel is protected.
+
+## FAQ
+
+### Can I ship a new native library over the air?
+
+No. Anything that changes native code, including new or upgraded native libraries, permissions and SDK upgrades, needs a new store build and a new runtime version.
+
+### Should I use the appVersion or fingerprint runtime version policy?
+
+`appVersion` is simpler and is what `eas update:configure` sets by default, but it relies on you bumping `version` after every native change. `fingerprint` computes the runtime version from your project, so it catches native changes you forgot about, at the cost of more builds.
+
+### What does the SDK 58 balanced fingerprint preset change?
+
+Version bumps in the app config and file changes inside `node_modules` no longer change the fingerprint; native modules are hashed by package name and version. If you patch native code inside `node_modules`, use the `strict` preset.
+
+### What's the difference between rolling back and pausing a channel?
+
+A rollback publishes something (an older update or a roll-back-to-embedded directive) that clients download and run. `eas channel:pause` publishes nothing; clients keep running what they already have and stop receiving new updates until you resume the channel.
+
+### What happens to users who already downloaded a broken update?
+
+If it crashes before the first screen renders, `expo-updates` marks it as failed on that device and falls back to an earlier working update. Otherwise, publish a fix quickly: the library checks for a new update after a fatal error, so most affected users can still receive it.

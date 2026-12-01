@@ -1,0 +1,279 @@
+---
+title: 'Next.js 16.4 Cache Components: use cache, cacheLife and How to Migrate'
+summary: >-
+  Next.js 16.4 recommends Cache Components for every app. What use cache, cacheLife, cacheTag and updateTag do, how they replace the old caching model, and how to migrate an App Router app.
+publishedAt: 2026-12-01
+draft: false
+tags:
+  - Next.js
+  - React
+  - Performance
+  - Web
+cover: /blog/nextjs-16-4-cache-components-guide/cover.jpg
+---
+For most of the App Router's life, caching in Next.js was implicit. A `fetch` might be cached or not depending on its options, a route segment config, or whether something read `cookies()` three components down. Many of us ended up sprinkling `force-dynamic` around until things stopped being stale.
+
+[Next.js 16.4](https://nextjs.org/blog/next-16-4) changes the recommendation: Cache Components is now the model the Next.js team recommends for every app, and new apps get it by default. This post covers what actually changed, what `use cache`, `cacheLife`, `cacheTag` and `updateTag` do, how to migrate an existing App Router app, and the gotchas I hit while testing it. Every snippet here was type-checked with `tsc` against `next@16.4.6`.
+
+![How a Cache Components page renders: cached components marked with use cache are prerendered into a static shell, components that read cookies or uncached data stream in at request time inside Suspense, and updateTag or revalidateTag expire tagged entries](/blog/nextjs-16-4-cache-components-guide/cache-components-flow.jpg)
+
+## What actually changed in 16.4
+
+You may have seen headlines saying 16.4 made Cache Components "the default". The precise version, from the [official release post](https://nextjs.org/blog/next-16-4) (published October 6, 2026):
+
+- Starting with 16.4, the team recommends Cache Components "as the best choice for every Next.js app". Before this release they didn't recommend it universally, because some cases couldn't match the cost and performance of the previous model.
+- New apps created with `create-next-app` have it enabled by default. I checked the published `create-next-app@16.4.6` package: the default answer for Cache Components is yes, and there's a `--no-cache-components` flag to opt out.
+- Existing apps are **not** switched over. You still opt in with a config flag. The release post says it will become the framework default in Next.js 17.
+
+Other things in 16.4 that matter for caching:
+
+- **`ensureStatic`**, a route segment export that fails the build if a page, its shell, or its prefetch would need request-time rendering.
+- **`navigation()` and `prefetch()`** from `next/cache`, which let you defer cached content out of a prefetch or out of the shell.
+- **`next upgrade --agent`**, which prepares migration guides, codemods and verification steps for a coding agent.
+
+It also ships React 19.3 and some Turbopack improvements (a disk cache that uses 20 to 25% less space, smaller production bundles), but those apply to every app.
+
+## The old model vs Cache Components
+
+The core idea: **nothing is cached unless you say so**. You mark a function, component or page with `'use cache'`, and everything else runs at request time. Next.js prerenders whatever it can into a static shell and streams the rest.
+
+| | Previous App Router model | Cache Components |
+| --- | --- | --- |
+| Default for data | Depends on `fetch` options and route config | Uncached, runs at request time |
+| How you cache | `fetch(..., { cache, next })`, `unstable_cache`, segment configs | `'use cache'` on a function, component or page |
+| Lifetime | `revalidate` export or `next.revalidate` | `cacheLife('hours')` or a custom profile |
+| Tagging | `next: { tags }` on `fetch` | `cacheTag()` inside the cached scope |
+| Reading cookies | Makes the whole route dynamic | Only the part inside `<Suspense>` is dynamic |
+| Rendering | Route is static or dynamic | Static shell plus streamed dynamic parts (Partial Prerendering) |
+
+The [release post](https://nextjs.org/blog/next-16-4) describes `'use cache'` as "a component-level version of the Cache-Control HTTP header", which is a good way to think about it.
+
+## Enabling it
+
+The [`cacheComponents` docs](https://nextjs.org/docs/app/api-reference/config/next-config-js/cacheComponents) say to set it together with `partialPrefetching`. Leaving `partialPrefetching` unset logs a warning.
+
+```ts
+// next.config.ts
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  cacheComponents: true,
+  partialPrefetching: true,
+};
+
+export default nextConfig;
+```
+
+You need to be on Next.js 16 first. If you're also moving to TypeScript 7, I covered that in [upgrading a Next.js app to TypeScript 7](/blog/typescript-7-upgrade-nextjs).
+
+## The four APIs you'll use
+
+### `use cache` and `cacheLife`
+
+Put the directive at the top of an async function. Its arguments (and any variables it captures from outer scope) become part of the cache key, so they must be serializable.
+
+```ts
+// lib/products.ts
+import { cacheLife, cacheTag } from "next/cache";
+
+export type Product = { id: string; name: string; price: number };
+
+export async function getProducts(category: string): Promise<Product[]> {
+  "use cache";
+  cacheLife("hours");
+  cacheTag("products", `products:${category}`);
+
+  const res = await fetch(`https://api.example.com/products?category=${category}`);
+  return res.json();
+}
+```
+
+The built-in [`cacheLife` profiles](https://nextjs.org/docs/app/api-reference/functions/cacheLife) set three values: `stale` (how long the client can use it without checking), `revalidate` (when the server refreshes it in the background) and `expire` (when it must be recomputed):
+
+| Profile | stale | revalidate | expire |
+| --- | --- | --- | --- |
+| `default` | 5 min | 15 min | never |
+| `seconds` | 30 s | 1 s | 1 min |
+| `minutes` | 5 min | 1 min | 1 hour |
+| `hours` | 5 min | 1 hour | 1 day |
+| `days` | 5 min | 1 day | 1 week |
+| `weeks` | 5 min | 1 week | 30 days |
+| `max` | 5 min | 30 days | 1 year |
+
+You can also define custom profiles in `next.config.ts` or pass an inline object.
+
+### Mixing cached and request-time UI
+
+Here's a page where the product list is cached and the cart, which needs a cookie, streams in:
+
+```tsx
+// app/products/page.tsx
+import { Suspense } from "react";
+import { cookies } from "next/headers";
+import { getProducts } from "@/lib/products";
+
+export default function ProductsPage() {
+  return (
+    <main>
+      <h1>Products</h1>
+      <ProductList category="shoes" />
+      <Suspense fallback={<p>Loading your cart...</p>}>
+        <CartSummary />
+      </Suspense>
+    </main>
+  );
+}
+
+async function ProductList({ category }: { category: string }) {
+  const products = await getProducts(category);
+  return (
+    <ul>
+      {products.map((p) => (
+        <li key={p.id}>
+          {p.name}: ${p.price}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+async function CartSummary() {
+  const cartId = (await cookies()).get("cart")?.value;
+  if (!cartId) return <p>Your cart is empty.</p>;
+  const res = await fetch(`https://api.example.com/carts/${cartId}`);
+  const cart: { count: number } = await res.json();
+  return <p>{cart.count} items in your cart</p>;
+}
+```
+
+I built a copy of this (with the API calls stubbed) using `next build` on 16.4.6. The build output marked `/products` as Partial Prerender with a revalidate of 1h and expire of 1d, which matches the `hours` profile. In the old model, that `cookies()` call would have made the whole route dynamic.
+
+### `cacheTag`, `updateTag` and `revalidateTag`
+
+Tags let you expire entries on demand. The [migration guide](https://nextjs.org/docs/app/guides/migrating-to-cache-components#on-demand-revalidation-revalidatetag-revalidatepath-updatetag) splits the two APIs by behavior:
+
+- **`updateTag`** is for read-your-own-writes. It only works in Server Actions, and the next request waits for fresh data.
+- **`revalidateTag(tag, profile)`** is stale-while-revalidate. The second argument is now required. It works in Server Actions and Route Handlers.
+
+```ts
+// app/products/actions.ts
+"use server";
+
+import { updateTag } from "next/cache";
+
+export async function renameProduct(formData: FormData) {
+  const id = String(formData.get("id"));
+  const name = String(formData.get("name"));
+
+  await fetch(`https://api.example.com/products/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+
+  // The admin who made the change sees it on the next request
+  updateTag("products");
+}
+```
+
+```ts
+// app/api/webhooks/cms/route.ts
+import { revalidateTag } from "next/cache";
+
+export async function POST(request: Request) {
+  const { category }: { category: string } = await request.json();
+
+  // Serve the old list while a fresh one is fetched in the background
+  revalidateTag(`products:${category}`, "max");
+
+  return Response.json({ ok: true });
+}
+```
+
+## Migrating an existing App Router app
+
+The official path is the [Migrating to Cache Components guide](https://nextjs.org/docs/app/guides/migrating-to-cache-components). It also offers an agent skill (`npx skills add vercel/next.js --skill next-cache-components-adoption`) if you want a coding agent to do it one feature at a time. Either way, review what it produces; I wrote about that in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+
+By hand, the order is:
+
+1. Turn on `cacheComponents`. Any route that still exports `dynamic`, `revalidate` or `fetchCache` now fails. I confirmed this: a page with `export const revalidate = 3600` failed `next build` with "Route segment config "revalidate" is not compatible with `nextConfig.cacheComponents`".
+2. Replace each segment config (table below).
+3. If you can't fix everything at once, opt routes out of validation with `export const instant = false`. The codemod `npx @next/codemod@canary cache-components-instant-false ./app` adds it everywhere, then you remove it route by route.
+4. Fix synchronous IO. `new Date()`, `Math.random()` and `crypto.randomUUID()` during prerender are build errors that `instant = false` does not clear. Move them behind `connection()` inside `<Suspense>`, or into a Client Component.
+
+| Old config | What to do |
+| --- | --- |
+| `dynamic = 'force-dynamic'` | Remove it. Uncached data already runs at request time. |
+| `dynamic = 'force-static'` | Remove it, add `'use cache'` + `cacheLife`. Optionally add `ensureStatic`. |
+| `revalidate = 3600` | `'use cache'` + `cacheLife('hours')` around the data or page. |
+| `revalidate = 0` | Remove it. |
+| `fetchCache = 'force-cache'` | Wrap the data in `'use cache'`. |
+| `fetch(..., { next: { revalidate, tags } })` | Move into a `'use cache'` function with `cacheLife` and `cacheTag`. |
+| `unstable_cache` | Keeps working. Migrate later if you want. |
+| `unstable_noStore()` | Remove it. |
+
+## Guarding static pages with `ensureStatic`
+
+For blogs, docs and marketing pages, the risk with the new model is one dynamic component quietly making a page render on every request. `ensureStatic` turns that into a build error:
+
+```tsx
+// app/blog/page.tsx
+import { cacheLife } from "next/cache";
+
+export const ensureStatic = "navigation";
+
+export default async function BlogIndex() {
+  "use cache";
+  cacheLife("days");
+  const res = await fetch("https://api.example.com/posts");
+  const posts: { slug: string; title: string }[] = await res.json();
+  return (
+    <ul>
+      {posts.map((post) => (
+        <li key={post.slug}>{post.title}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+I tested it by adding a component that reads `cookies()` to that page. The build stopped with "Next.js encountered uncached or runtime data on a route that must be fully static." The less strict levels are `'shell'` and `'prefetch'`, and you can put it in a layout to cover every page below it.
+
+## Gotchas
+
+- **`use cache` storage is not the old Data Cache.** By default it's in-memory, so entries are lost when a serverless instance goes away and don't carry over to a new deployment. The old `fetch` Data Cache and `unstable_cache` persisted across both. Use `'use cache: remote'` or a cache handler if you need durable storage.
+- **No `cookies()` or `headers()` inside a cached scope**, including helpers it calls. Read them outside and pass the value in as an argument. On a dynamic route this can pass `next build` and fail at runtime.
+- **`generateStaticParams` can't return `[]`.** It must return at least one param, and `dynamicParams` is not supported.
+- **No `runtime` export.** Cache Components requires the Node.js runtime; remove `runtime = 'edge'` and even `runtime = 'nodejs'`.
+- **State survives navigation.** Routes are kept in React's `<Activity>` in hidden mode, so open dropdowns and form values persist when the user comes back. If your UI relied on unmounting to reset, add explicit reset logic.
+- **Short caches become dynamic holes.** A `cacheLife` with `expire` under 5 minutes or `revalidate` of 0 is left out of the prerender and resolved at request time.
+
+## When not to switch yet
+
+- **Static export.** The [`use cache` docs](https://nextjs.org/docs/app/api-reference/directives/use-cache#platform-support) list static export as unsupported.
+- **You depend on cross-deployment caching** through the `fetch` Data Cache and haven't set up a remote cache handler.
+- **Edge runtime routes** you can't move to Node.js or Proxy yet.
+- **A big app with no time to work through validation.** Use `instant = false` and migrate gradually, or wait. Next.js 17 will make this the default anyway, so planning the work now is cheaper than doing it under an upgrade deadline.
+
+For new projects, I'd keep the `create-next-app` default. For an existing App Router app, I'd adopt it per route with `instant = false` rather than in one big branch. If you care about load performance more generally, my notes on [taking a Next.js Lighthouse score from 51 to 100](/blog/nextjs-lighthouse-score-51-to-100) still apply alongside this.
+
+## FAQ
+
+### Is Cache Components enabled by default in Next.js 16.4?
+
+Only for new apps created with `create-next-app`. Existing apps must set `cacheComponents: true` (and `partialPrefetching: true`) in `next.config.ts`. The Next.js team says it becomes the framework default in Next.js 17.
+
+### What is the difference between updateTag and revalidateTag?
+
+`updateTag` expires a tag so the next request waits for fresh data, and it only works in Server Actions. `revalidateTag(tag, 'max')` serves the stale entry while refreshing in the background and also works in Route Handlers and webhooks.
+
+### Do I have to rewrite unstable_cache and fetch caching?
+
+No. Existing `fetch` caching and `unstable_cache` keep working with Cache Components. Route segment configs like `revalidate` and `dynamic` must be removed, though, because they cause build errors.
+
+### Can I use cookies() inside a 'use cache' function?
+
+No. Request-time APIs like `cookies()`, `headers()` and `searchParams` aren't allowed in a cached scope. Read them outside, wrap that part in `<Suspense>`, and pass the values into the cached function as arguments.
+
+### Does 'use cache' persist across deployments?
+
+No. The cache key includes the build ID, and the default storage is in-memory. Expect cached values to be recomputed after every deploy, even with a remote cache handler.

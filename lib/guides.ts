@@ -44,6 +44,8 @@ export const guides: readonly Guide[] = [
           "react-native-push-notifications-fcm-2026",
           "react-native-location-restriction-geofence",
           "react-native-in-app-subscriptions-revenuecat",
+          "react-native-deep-links-universal-links-expo-router",
+          "react-native-offline-first-expo-sqlite",
         ],
       },
       {
@@ -59,6 +61,7 @@ export const guides: readonly Guide[] = [
         slugs: [
           "ship-react-native-app-twice-a-week",
           "expo-sdk-58-upgrade-guide",
+          "expo-eas-update-ota-updates-guide",
           "react-native-0-89-whats-new",
           "android-developer-verification-2027-react-native",
           "how-to-review-ai-generated-code",
@@ -106,7 +109,11 @@ export const guides: readonly Guide[] = [
         title: "Keeping AI products safe",
         intro:
           "API keys, validation and tools that are safe to retry: the basics every AI feature needs before it reaches users.",
-        slugs: ["react-native-ai-api-key-security", "ai-agent-tool-call-retries-idempotency"],
+        slugs: [
+          "prompt-injection-ai-agents-tool-security",
+          "react-native-ai-api-key-security",
+          "ai-agent-tool-call-retries-idempotency",
+        ],
       },
     ],
   },
