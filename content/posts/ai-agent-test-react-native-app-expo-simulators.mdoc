@@ -1,0 +1,159 @@
+---
+title: 'Let an AI Agent Test Your React Native App on Expo Simulators'
+summary: >-
+  How a coding agent can run your Expo or React Native app on a cloud iOS Simulator or Android Emulator, bring back screenshots and recordings, and what you still have to check yourself.
+publishedAt: 2026-12-04
+draft: false
+tags:
+  - Expo
+  - React Native
+  - AI Agents
+  - Testing
+cover: /blog/ai-agent-test-react-native-app-expo-simulators/cover.jpg
+---
+A coding agent can change your React Native code in seconds, but it can't see whether the screen looks right. On a Mac with a local simulator you can give it one. In a cloud sandbox, a CI job or on a Linux machine, there's no iOS Simulator for it to use, so the agent says "done" and you're the one who opens the app.
+
+**Expo Simulators**, which Expo [launched on November 12](https://expo.dev/blog/introducing-expo-simulators-cloud-simulators-built-for-agents), is meant to fix that gap. It gives an agent a cloud iOS Simulator or Android Emulator. The agent installs your build, taps through it, and returns screenshots, recordings and logs that you can review. Here's how it works, how to set it up, and what it can't tell you. Everything below comes from Expo's docs, blog and pricing page, plus the `--help` output of the current EAS CLI (v28.0.0), which I installed and read. I haven't run a paid session myself.
+
+![An agent changes code, starts an Expo Simulators session with a matching build, drives the app through agent-device, saves screenshots and a recording, stops the session, and a person reviews the evidence before merging](/blog/ai-agent-test-react-native-app-expo-simulators/agent-verify-loop.jpg)
+
+## What it is, and its status
+
+Expo Simulators runs a stock Android Emulator or iOS Simulator on Expo's infrastructure. You or an agent control it through EAS CLI, a [REST API](https://docs.expo.dev/eas/simulators/reference/rest-api.md) or a browser preview. Each session runs on its own virtual machine, so parallel agents don't share a device.
+
+The launch post calls it generally available on all paid plans. The [limitations page](https://docs.expo.dev/eas/simulators/limitations.md) still describes the `eas simulator:*` commands as **experimental**, meaning their flags and behavior can change. So the service is live, but expect the CLI to move. The docs repeat one tip often: check `eas simulator:start --help` for your installed version.
+
+The service was called "EAS Simulator" internally, and the commands still use that name: `eas simulator:start`, `eas simulator:stop` and so on.
+
+## How an agent uses it
+
+The [verify-a-change guide](https://docs.expo.dev/eas/simulators/how-to/verify-a-change-with-an-agent.md) describes the loop the agent follows:
+
+1. Run `eas simulator:availability --json`. If the account doesn't have access, it says so and falls back to a local simulator.
+2. Pick a build. A development build with Metro for live edits, or a build that matches the current source for a fixed screenshot.
+3. Start a named session and wait for the status to be `IN_PROGRESS`.
+4. Open the app and drive it with a controller. The default is [agent-device](https://docs.expo.dev/agents/agent-device.md), with commands like `snapshot -i`, `press` and `fill`. [Argent](https://docs.expo.dev/agents/argent.md) and Appium are the alternatives.
+5. Take screenshots for still states and recordings for motion.
+6. Stop the session.
+
+Under the hood, those steps are ordinary commands. This is the manual test from the [setup guide](https://docs.expo.dev/agentic-workflows/setup.md):
+
+```bash
+eas simulator:start --platform ios --build-id <build ID>
+eas simulator:exec npx --yes agent-device@latest open <app ID> --platform ios
+eas simulator:exec npx --yes agent-device@latest snapshot -i
+eas simulator:stop
+```
+
+`simulator:start` writes the session ID and a controller token to `.env.eas-simulator`, and `simulator:exec` reads it. That file is a credential, so add it to `.gitignore` before your first session.
+
+## Setup for a local agent
+
+You need a paid Expo plan (Starter, Production or Enterprise), a project linked with `eas init`, and a recent EAS CLI. Then install Expo's agent skills. The [Expo Skills docs](https://docs.expo.dev/skills.md) give the command for Claude Code:
+
+```bash
+claude plugin install expo@claude-plugins-official
+```
+
+For Cursor and other agents, the same docs use `npx skills add expo/skills`. The relevant skill is [eas-simulator](https://github.com/expo/skills/blob/main/plugins/expo/skills/eas-simulator/SKILL.md). Expo recommends asking the agent to use the skill instead of feeding it commands one by one, because the skill already covers the access check, build choice, session limits, evidence and cleanup.
+
+Confirm the agent can reach your account:
+
+```bash
+npx --yes eas-cli@latest whoami
+npx --yes eas-cli@latest simulator:availability --json
+```
+
+On your own machine, `eas login` is enough. In a cloud sandbox or CI there's no browser login, so set `EXPO_TOKEN` to an [access token](https://docs.expo.dev/accounts/programmatic-access.md) instead.
+
+Then write a prompt that asks for evidence, not just a fix. One of the examples from the docs:
+
+```text
+Use Expo Simulators to open the app on iOS and test the new checkout flow.
+Return a screenshot of the confirmation screen.
+```
+
+While it works, you can watch. The start command prints a browser preview link (it requires an Expo login with project access by default), and `eas simulator:events --follow` in another terminal shows each controller action as it happens.
+
+## What evidence you get back
+
+From the [capture-evidence guide](https://docs.expo.dev/eas/simulators/how-to/capture-evidence.md):
+
+| Question | Evidence | How |
+| --- | --- | --- |
+| Does the screen look right? | Screenshot | agent-device `screenshot`, or `eas simulator:control screenshot.capture` on iOS |
+| Does the animation or gesture work? | Screen recording | agent-device `record start` / `record stop` |
+| What did the agent actually do? | Session activity | `eas simulator:events` |
+| What did the app print? | App logs | `eas simulator:logs` |
+
+Expo also records the full session screen and uploads it as an artifact when the session stops. Artifacts stay until you delete the session. Job logs on the session page last 30 days.
+
+There are some details that matter for review. On iOS, saved app logs cover only the first 30 minutes of a session. On Android, a session records only the emulator's own output unless you start it with `--log-source device-logcat`, and those device logs aren't redacted. Artifact download links work without an Expo login, so be careful where you paste them.
+
+## A realistic workflow: agent changes, simulator verifies, you decide
+
+For one-off work, the loop is the local one above: the agent makes the change, verifies it on a session, and hands you a screenshot or recording next to the diff.
+
+For pull requests, Expo documents **[Agentic CI](https://docs.expo.dev/agentic-workflows/agentic-ci.md)**, an Expo Workflows file at `.eas/workflows/agentic-ci.yml`. When a PR targets `main`, it finds a build with the same native fingerprint (or builds one), adds the PR's JavaScript, starts a session, and runs your agent through a script with the PR title and description as the task. It then posts a comment with a `PASS` or `FAIL` verdict, a link to the session recording, the screenshots, and a link to try the build in a browser. A final job fails the run if the verdict isn't `PASS`.
+
+The core of the check job looks like this:
+
+```yaml
+- id: check
+  name: Test the pull request on a remote iOS Simulator
+  run: |
+    set -euo pipefail
+    source .eas/agents/start-session.sh ios "$BUILD_ID" "PR check" agentic-ci
+    # ... build the prompt from the PR text and device notes ...
+    env -u EXPO_TOKEN -u EXPO_TOKEN_SIMULATOR -u GITHUB_TOKEN \
+      timeout 20m bash .eas/agents/run-agent.sh agent-output/prompt.md device || true
+```
+
+The [setup guide](https://docs.expo.dev/agentic-workflows/setup.md) has ready-made `run-agent.sh` scripts for Claude Code, Codex, Cursor and Grok, and a `start-session.sh` that starts the session with `--max-duration-minutes 30` and stops it on exit. Two of its security points are worth taking seriously:
+
+- Use a **robot user token with the Developer role**, not your personal token. Code on the PR branch runs in the job and could read it.
+- The agent can read every variable in the environment the job uses (`preview` by default), so keep no other secrets there.
+
+The agent reads PR text, which anyone who can open a PR can write. That's a [prompt injection](/blog/prompt-injection-ai-agents-tool-security) surface, which is why the Claude Code runner limits the agent to file tools and the controller commands in `device` mode.
+
+Expo is clear that the agent doesn't merge or ship anything, and that Agentic CI doesn't replace your scripted tests. It returns evidence, and a person decides.
+
+## Limits and cost
+
+From the [limitations](https://docs.expo.dev/eas/simulators/limitations.md), [billing](https://docs.expo.dev/eas/simulators/reference/usage-and-billing.md) and [device comparison](https://docs.expo.dev/eas/simulators/how-it-works/devices-compared.md) pages:
+
+- **Platforms:** iOS Simulator and Android Emulator only. **No physical devices.** Android runs APKs. iOS runs simulator builds (a `.tar.gz` or `.tgz` with the `.app`), so you need a build profile with `ios.simulator: true`.
+- **Session length:** at most 115 minutes. A session started with `--non-interactive`, or from a CI job that ends, keeps running until you run `eas simulator:stop` or it hits its limit. Always set `--max-duration-minutes`.
+- **Cost:** the launch post lists $0.10 per simulator minute for iOS and Android. The [pricing page](https://expo.dev/pricing) shows 60 included minutes per month on paid plans "until 2027", and "coming soon" for the Free plan.
+- **Queueing:** sessions use your account's job concurrency, so they can wait before starting. iOS accessibility snapshots can take tens of seconds.
+- **Performance:** recordings may not capture every frame, so they can't prove or disprove a short frame drop. Use a profiler.
+
+What a simulator can't verify, per Expo's own comparison table: the camera, sensors, push notifications and real-device performance. Test those on a physical device. My own addition: I'd treat anything involving real store payments, biometrics or device-specific behavior the same way. A green check from a simulator doesn't cover any of it.
+
+## How this fits code review
+
+This tool changes what the agent can show you, not what you're responsible for. A recording proves the agent tapped through the path it chose. It doesn't prove the path matches the requirement, that the edge cases work, or that the diff is safe. I still read the code with the same [checklist for AI-generated code](/blog/how-to-review-ai-generated-code), and then use the evidence to answer one question I couldn't answer before without building the branch: does the screen actually do what the PR says?
+
+It also fits the broader point in [who makes sure an AI agent is right](/blog/ai-agents-who-makes-sure-its-right): verification should be a step someone owns, not a vibe. Put the rules where the agent will read them. Your [AGENTS.md](/blog/agents-md-guide) is a good place for "use the eas-simulator skill, start at most one session, always set a max duration, attach a screenshot of the changed screen". Expo's setup also supports an `.eas/agents/app-facts.md` file for things like how to get past onboarding and what the agent must never tap.
+
+## FAQ
+
+### What is Expo Simulators?
+
+A paid Expo service that runs iOS Simulators and Android Emulators in the cloud. You, a CI job or an AI agent can install a build, control it with agent-device, Argent or Appium, and collect screenshots, recordings and logs.
+
+### Do I need a Mac to let an agent test my iOS app?
+
+No. The simulator runs on Expo's infrastructure and the build can come from EAS Build, so an agent on Linux, Windows or a cloud sandbox can use it.
+
+### How much does Expo Simulators cost?
+
+Expo's launch post lists $0.10 per simulator minute for iOS and Android, and the pricing page shows 60 included minutes per month on paid plans until 2027. The Free plan is listed as "coming soon".
+
+### Can it replace testing on a real phone?
+
+No. It runs only simulators and emulators. Expo itself recommends a physical device for the camera, sensors, push notifications and real performance.
+
+### Does the agent merge the pull request?
+
+No. In Expo's agentic workflows, the agent posts a verdict with evidence, and a person reviews it and decides whether to merge.

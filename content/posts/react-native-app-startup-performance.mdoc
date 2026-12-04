@@ -1,0 +1,217 @@
+---
+title: 'React Native App Startup Performance: How to Measure and Fix a Slow Launch'
+summary: >-
+  How to measure React Native app startup properly in release builds (adb, Perfetto, Xcode Organizer, DevTools) and fix slow launches on React Native 0.88 and Expo SDK 58.
+publishedAt: 2026-12-04
+draft: false
+tags:
+  - React Native
+  - Performance
+  - Expo
+  - Mobile
+cover: /blog/react-native-app-startup-performance/cover.jpg
+---
+A slow launch is the first thing every user sees. The splash screen sits there, the first screen appears late, or it appears but ignores taps for another second. Unlike a slow list, you can't scroll past it: it happens every time the app is opened.
+
+This guide covers what "startup" actually means, how to measure it in release builds on Android and iOS, and the usual causes and fixes for a React Native 0.88 / Expo SDK 58 app on the New Architecture and Hermes. If your problem is scrolling rather than launching, start with [fixing slow React Native lists](/blog/react-native-slow-list-flatlist-flashlist) instead.
+
+![Timeline of a React Native cold start: process start, native init, Hermes bundle load, JS entry, first render, splash hidden, interactive, with the tool that measures each segment](/blog/react-native-app-startup-performance/startup-timeline.jpg)
+
+## What "startup" means
+
+There isn't one startup number. There are a few, and they measure different things.
+
+**Cold, warm and hot starts.** Android's [app startup time guide](https://developer.android.com/topic/performance/vitals/launch-time) defines a cold start as the app starting from scratch, with the system creating the app's process (after boot, or after the system killed the app). Warm and hot starts reuse some or all of what's already in memory. Apple's [launch time guide](https://developer.apple.com/documentation/xcode/reducing-your-app-s-launch-time) treats cold and warm launches as a spectrum that depends on device state.
+
+For a React Native app, the cold start is the one to optimize: the native runtime starts, Hermes loads your bundle, and your JavaScript runs from the top.
+
+**Time to first frame vs time to usable.** Android splits this into two metrics:
+
+| Metric | What it measures | How you get it |
+| --- | --- | --- |
+| Time to initial display (TTID) | Time until the first frame of the app's UI is drawn | Reported automatically (the `Displayed` line in Logcat) |
+| Time to full display (TTFD) | Time until the app is usable, including content loaded after the first frame | Only reported if the app calls `reportFullyDrawn()` |
+
+In a React Native app the first frame Android sees can be the splash screen still waiting for JavaScript, so TTID alone can look fine while users wait. Decide what "ready" means for your app (usually: first real screen rendered and responding to touches) and measure up to that point.
+
+## Measure in a release build, on a real device
+
+Development builds load JavaScript from Metro and don't use precompiled bytecode, so their startup numbers tell you almost nothing. Measure a release build on a mid-range Android phone and a real iPhone, several times each, because cold starts vary.
+
+### Android: adb, Logcat and Perfetto
+
+The quickest lab number comes from the activity manager. Android's docs show this command, where `-S` force-stops the app first so you get a cold start and `-W` waits for the launch to finish:
+
+```bash
+adb shell am start -S -W com.example.app/.MainActivity \
+  -c android.intent.category.LAUNCHER -a android.intent.action.MAIN
+```
+
+The output includes `TotalTime` and `WaitTime`, and Logcat prints a `Displayed` line with the TTID. Swap in your package name and activity.
+
+When you need to know *why* a launch is slow, record a trace and open it in [Perfetto](https://perfetto.dev/). Android's docs describe finding the **Android App Startups** row in Perfetto, which brackets the whole startup phase so you can see what the main thread was doing inside it.
+
+For real users, check **App startup time** in [Android vitals](https://developer.android.com/topic/performance/vitals) in the Play Console.
+
+### iOS: Xcode Organizer and Instruments
+
+Apple's [launch time guide](https://developer.apple.com/documentation/xcode/reducing-your-app-s-launch-time) points to two tools:
+
+- **Xcode Organizer, Launch Time pane:** field data from users, measured from the icon tap to the first screen drawn after the static splash screen, with filters for device and for the 50th and 90th percentile. The **Launches** pane lists the functions that take the most launch time, with stack traces.
+- **Instruments, App Launch template:** a time profile plus a thread-state trace of a launch, so you can see what code runs and when threads are blocked.
+
+### JavaScript: Performance APIs and React Native DevTools
+
+The native tools tell you how long launch takes. To see what *your JavaScript* does during it, React Native supports the web [`performance`](https://reactnative.dev/docs/global-performance) global, including `performance.mark()` and `performance.measure()`. It also has a non-standard `performance.rnStartupTiming` with `startTime`, `executeJavaScriptBundleEntryPointStart` and `endTime` for the runtime's own initialization. One caveat from the docs: `performance.now()` counts from system boot, not app start, so compare marks with each other rather than reading them as "ms since launch".
+
+[React Native DevTools](https://reactnative.dev/docs/react-native-devtools) has had a **Performance** panel since 0.83. It shows JavaScript execution, React's performance tracks, network events and your custom User Timings (the marks and measures above) on one timeline. DevTools runs against development builds, so use it to find *which* JavaScript work is slow, then confirm the improvement with release-build numbers.
+
+On Expo, [Expo Observe](https://docs.expo.dev/eas/observe/introduction) records production startup times per release: `ObserveRoot` measures time to first render and you call `markInteractive()` when the app is ready.
+
+## The common causes, and what to do about them
+
+Once you have numbers, these are the usual suspects. Fix one at a time and re-measure.
+
+### 1. Too much work before the first screen
+
+Start here. Everything that runs before your first screen renders adds to startup: SDK setup, analytics, remote config, feature flags, cache refreshes, a profile request.
+
+Sort startup work into two buckets: what the **first screen actually needs** (usually just "is there a session?") and **everything else**. Do the first bucket behind the splash screen, render, then start the second bucket.
+
+Here's that pattern with `expo-splash-screen` (SDK 58). The [splash screen docs](https://docs.expo.dev/versions/latest/sdk/splash-screen) recommend calling `preventAutoHideAsync()` at module scope without awaiting it, so it runs before the splash can auto-hide. In SDK 58, `hide()` hides it immediately; `hideAsync()` still exists for backwards compatibility.
+
+```tsx
+import * as SplashScreen from "expo-splash-screen";
+import { useEffect, useState } from "react";
+import { Text, View } from "react-native";
+
+performance.mark("app:module-start");
+
+// Module scope, not inside a component: otherwise it can run too late.
+SplashScreen.preventAutoHideAsync();
+
+type Session = { signedIn: boolean };
+
+// Only what the first screen needs.
+async function loadSession(): Promise<Session> {
+  return { signedIn: false }; // e.g. read a token from secure storage
+}
+
+// Analytics, remote config, prefetching: none of it blocks the first screen.
+function startDeferredWork(): void {}
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null);
+
+  useEffect(() => {
+    loadSession()
+      .catch((): Session => ({ signedIn: false }))
+      .then(setSession);
+  }, []);
+
+  useEffect(() => {
+    if (!session) return;
+    SplashScreen.hide();
+    performance.mark("app:first-screen");
+    const startup = performance.measure("startup:js", "app:module-start", "app:first-screen");
+    console.log(`JS startup: ${Math.round(startup.duration)}ms`);
+    startDeferredWork();
+  }, [session]);
+
+  if (!session) return null;
+
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+      <Text>{session.signedIn ? "Home" : "Sign in"}</Text>
+    </View>
+  );
+}
+```
+
+I type-checked this against `react-native@0.88.1` and `expo-splash-screen@58.0.15` with Expo SDK 58's base `tsconfig` (its `DOM` lib is what types the `performance` global). The same pattern works in an Expo Router `app/_layout.tsx`. The measure covers the JavaScript side only (from the entry module to the effect after the first screen commits), and it is what shows up as a User Timing in the DevTools Performance panel.
+
+As the docs put it: "The goal should be to hide the splash screen as soon as possible." A splash screen that waits for three API calls is a slow launch with a nicer picture on it.
+
+### 2. Synchronous reads at startup
+
+Synchronous storage and database reads are convenient. But every synchronous read at module scope or in your first render blocks the JavaScript thread before anything is drawn. Read only what the first screen needs, keep it small (a token, a theme setting, not your whole cache), and load the rest after first render. If you keep a local database, open and query it for the first screen's data only; the [offline-first SQLite guide](/blog/react-native-offline-first-expo-sqlite) has more on structuring that.
+
+### 3. A large bundle and eager imports
+
+Hermes helps here by default. React Native's [Optimizing JavaScript loading](https://reactnative.dev/docs/optimizing-javascript-loading) docs explain that in release builds JavaScript is compiled to bytecode ahead of time and loaded on demand, so it isn't parsed at startup the way plain JavaScript is. Since [React Native 0.84](https://reactnative.dev/blog/2026/02/11/react-native-0.84), Hermes V1 is the default engine. You get this without doing anything; just don't measure a debug build and conclude Hermes is slow.
+
+Bytecode doesn't make module *execution* free, though. Every module imported from your entry file runs its top-level code before your first render. Three ways to cut that:
+
+- **Lazy-load screens.** The docs recommend `React.lazy` for screen-level components so adding screens doesn't add to startup time.
+- **Avoid module side effects.** Code at the top level of a module (creating clients, patching globals, subscribing to events) runs on import and makes lazy-loading unsafe.
+- **Inline requires.** Metro can turn top-level `require` calls into lazy ones. Plain React Native CLI projects get this automatically, but the docs note that Expo projects don't inline requires by default. I checked `@expo/metro-config` 58.0.25 (the version Expo SDK 58 depends on) and its default transform options set `inlineRequires: false`.
+
+If you want to try it in an Expo project, opt in through `getTransformOptions`:
+
+```js
+// metro.config.js
+const { getDefaultConfig } = require("expo/metro-config");
+
+const config = getDefaultConfig(__dirname);
+
+config.transformer.getTransformOptions = async () => ({
+  transform: {
+    experimentalImportSupport: true, // keep Expo's default
+    inlineRequires: true,
+  },
+});
+
+module.exports = config;
+```
+
+Test it carefully. Inlining changes the order modules are evaluated in, and a module with side effects can break or never run. The React Native docs show how to exclude specific files with `inlineRequires.blockList` or specific packages with `nonInlinedRequires`.
+
+To see what's actually in your bundle, Expo's [bundle analysis guide](https://docs.expo.dev/guides/analyzing-bundles) covers Expo Atlas: run `EXPO_ATLAS=true npx expo start --no-dev` for a production-like view, or export and open `.expo/atlas.jsonl` with `npx expo-atlas`. Large libraries imported by your first screen are your first targets.
+
+### 4. Heavy native initialization
+
+Native SDKs that initialize in `MainApplication` or the app delegate (crash reporting, analytics, ads) run before React Native starts. Perfetto and the Instruments App Launch template show this: if the time is spent before your bundle loads, no JavaScript change will fix it. Check each SDK's docs for a deferred initialization option.
+
+### 5. Fonts and images on the first screen
+
+If you load fonts at runtime with `useFonts` and wait for them before hiding the splash, that's startup time. The [expo-font docs](https://docs.expo.dev/versions/latest/sdk/font) recommend the config plugin on Android and iOS: it embeds fonts at build time, which is more efficient than loading them at runtime, and you can use them right away. For images on the first screen, ship them at the size they're displayed and keep the splash image itself small.
+
+### 6. Android: R8 in release builds
+
+[Expo SDK 58](https://expo.dev/changelog/sdk-58) enables R8 by default in release builds of the Android template (`android.enableMinifyInReleaseBuilds=true`). Expo's changelog says R8 shrinks, optimizes and obfuscates Java/Kotlin code, "which reduces app size and improves startup time". The catch: libraries that use reflection may need ProGuard keep rules, and those bugs only appear in release builds. My [Expo SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide) covers what to check. If you turned R8 off to get past a crash, add the keep rules and turn it back on.
+
+## Startup checklist
+
+- Define "ready" for your app and measure cold starts to that point, in **release builds**, on real devices.
+- Android: `adb shell am start -S -W`, Perfetto, Android vitals. iOS: Xcode Organizer, Instruments App Launch.
+- Mark your own startup work with `performance.mark()` / `measure()` and inspect it in DevTools.
+- Before the splash hides, do only first-screen work; call `preventAutoHideAsync()` at module scope and `hide()` early.
+- No large synchronous reads at module scope or in the first render.
+- Lazy-load screens, remove module side effects, consider inline requires, check the bundle with Expo Atlas.
+- Audit native SDKs that initialize at launch.
+- Embed fonts with the expo-font config plugin.
+- Keep R8 on for Android release builds and add keep rules where needed.
+
+Startup work grows quietly, one SDK and one "quick check at launch" at a time, so measure it on every release. Small releases make a regression easy to trace to one change (see [shipping a React Native app twice a week](/blog/ship-react-native-app-twice-a-week)). For the next React Native release, see [React Native 0.89: what's new](/blog/react-native-0-89-whats-new).
+
+## FAQ
+
+### Why is my React Native app slow to start in development but fine in production?
+
+Development builds load JavaScript from Metro, don't use ahead-of-time Hermes bytecode and run extra checks. Their startup time isn't representative, so always measure release builds.
+
+### Does Hermes make startup fast automatically?
+
+It removes JavaScript parsing from startup because release builds ship precompiled bytecode that loads on demand. It doesn't stop your modules from running their top-level code, or your app from doing too much work before the first screen.
+
+### Should I turn on inlineRequires in an Expo app?
+
+It's off by default in Expo SDK 58, and it can reduce the code that runs at startup. Turn it on, test the whole app in a release build, and exclude any modules with side effects that break.
+
+### When should I hide the splash screen?
+
+As soon as the first screen can render with the data it needs, usually after a session check. Anything else should load after the splash is gone.
+
+### What's the difference between TTID and TTFD on Android?
+
+TTID is the time to the first frame and is reported automatically. TTFD is the time until the app is fully usable and is only reported if your app calls `reportFullyDrawn()`.
