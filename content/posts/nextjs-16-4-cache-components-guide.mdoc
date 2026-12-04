@@ -276,4 +276,4 @@ No. Request-time APIs like `cookies()`, `headers()` and `searchParams` aren't al
 
 ### Does 'use cache' persist across deployments?
 
-No. The cache key includes the build ID, and the default storage is in-memory. Expect cached values to be recomputed after every deploy, even with a remote cache handler.
+Not with the default in-memory storage, and not on 16.4, where the cache key includes the build ID. **Update:** in Next.js 16.5, `'use cache: remote'` entries can be reused across deployments when the cached function, its imports and the environment values it reads haven't changed. See [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new).

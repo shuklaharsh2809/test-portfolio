@@ -1,0 +1,191 @@
+---
+title: 'What''s New in Next.js 16.5 and Should You Upgrade?'
+summary: >-
+  Next.js 16.5 brings faster Turbopack builds, use cache: remote entries that survive deploys, next build --analyze, per-link navigation prefetching and Go Route Handlers. What changed and how to upgrade.
+publishedAt: 2026-12-04
+draft: false
+tags:
+  - Next.js
+  - React
+  - Performance
+  - Web
+cover: /blog/nextjs-16-5-whats-new/cover.jpg
+---
+[Next.js 16.5](https://nextjs.org/blog/next-16-5) shipped on December 2, 2026, two months after 16.4. Where 16.4 was about the caching model (Cache Components became the recommendation for every app, which I covered in my [Next.js 16.4 Cache Components guide](/blog/nextjs-16-4-cache-components-guide)), 16.5 is mostly about making that model cheaper to run: faster builds, caches that survive a redeploy, and finer control over prefetching.
+
+This post walks through the headline features with short examples, the behavior changes I'd check before upgrading, and who should upgrade now. I installed `next@16.5.0` (still the `latest` tag on npm as I write this, no 16.5.x patch yet), type-checked every snippet with `tsc`, and ran a small `next build` to confirm the parts I could test locally.
+
+![Next.js 16.5 at a glance: faster Turbopack builds and automatic cache cleanup, use cache: remote entries reused across deployments, next build --analyze for bundle reports, Link prefetch navigation for likely clicks, and experimental Go Route Handlers and safe image optimization](/blog/nextjs-16-5-whats-new/nextjs-16-5-overview.jpg)
+
+## The short version
+
+| Feature | Status | Who it matters for |
+| --- | --- | --- |
+| Faster Turbopack builds | Stable, automatic | Everyone on Turbopack |
+| Cross-deployment caching for `'use cache: remote'` | On by default | Apps using a remote cache handler |
+| `next build --analyze` | Stable | Teams tracking bundle size in CI |
+| Turbopack disk cache cleanup (`turbopackGc`) | On by default | Long dev sessions, CI caches |
+| `<Link prefetch="navigation">` | Stable | Apps using `navigation()` and Partial Prefetching |
+| `next upgrade --ci` | New CLI | Repos on GitHub Actions |
+| Go Route Handlers | Experimental | Curious people |
+| Image optimization safe mode | Experimental | Self-hosters processing untrusted images |
+
+## Faster Turbopack builds
+
+The release post benchmarks Vercel's own dashboard on a 30-core, 60 GB machine. Compared with 16.4.6:
+
+- Cold compile went from 183s to 44s (about 4.2x faster), warm compile from 12.0s to 4.4s.
+- Full cold production builds went from 325s to 159s.
+- Peak memory during a cold compile dropped from 24.1 GB to 15.0 GB (38% less), and the on-disk cache is 14% smaller.
+
+Across five other Vercel apps, including nextjs.org, they report 6% to 27% lower peak memory. These are their numbers on a very large app. I didn't benchmark a big project, so treat them as an upper bound and measure your own build. You don't need to change anything to get this.
+
+Related: the Turbopack garbage collector added as an experiment in 16.4 is now [on by default](https://nextjs.org/docs/app/api-reference/config/next-config-js/turbopackGc). The cache grows with the size of your app rather than with the number of edits. If it causes trouble, `experimental.turbopackGc: false` turns it off.
+
+## `'use cache: remote'` entries now survive deploys
+
+This is the change I care about most. In my 16.4 post I said `use cache` entries don't carry over to a new deployment, because the build or deployment ID was part of every cache key. For `'use cache: remote'`, that's no longer true in 16.5.
+
+Turbopack now builds the key for each remote-cached function from the function itself, the code it imports and the environment values it reads. If you redeploy and none of those changed, the new deployment can read entries written by the previous one. Entries still expire and revalidate as normal.
+
+```ts
+// lib/catalog.ts
+import { cacheLife, cacheTag } from "next/cache";
+
+export type Product = { id: string; name: string; price: number };
+
+// Key comes from this code, its imports and CATALOG_API_URL,
+// so an unrelated deploy can reuse the cached entries
+export async function getProduct(id: string): Promise<Product> {
+  "use cache: remote";
+  cacheLife("hours");
+  cacheTag(`product:${id}`);
+  const res = await fetch(`${process.env.CATALOG_API_URL}/products/${id}`);
+  return res.json();
+}
+
+// Dynamic env access: Next.js can't see which value is read,
+// so this falls back to a per-deployment key
+export async function getSetting(name: string): Promise<string | undefined> {
+  "use cache: remote";
+  return process.env[name];
+}
+```
+
+The release post calls out that fallback explicitly: dynamic reads like `process.env[variable]` or passing all of `process.env` to a helper make Next.js use a deployment-specific key, as before. Read env vars by name inside cached functions if you want reuse.
+
+A few things I checked in the installed package:
+
+- It's controlled by `experimental.durableUseCacheEntries`, which defaults to `true`. The type comment says it's ignored in development and when building with webpack or Rspack, so this is a Turbopack production feature.
+- Plain `'use cache'` (in-memory) is unchanged. You still need `'use cache: remote'` and a remote cache handler, which hosting providers usually supply. On Vercel that's the [Runtime Cache](https://vercel.com/docs/runtime-cache).
+- The [`use cache: remote` reference](https://nextjs.org/docs/app/api-reference/directives/use-cache-remote) still says entries don't persist across deploys, both online and in the bundled docs. The release post and the config default say otherwise. I'd trust the release, but expect the docs to catch up.
+
+## Bundle reports from your real build
+
+Before 16.5, `next analyze --output` ran a separate compilation. Now you can add a flag to the build you already run:
+
+```bash
+npx next build --analyze
+```
+
+I ran this on a small test app with 16.5.0. The build completed normally and wrote the report to `.next/diagnostics/analyze` (about 700 KB for a three-route app, with a `route-summaries.json` and per-route data). Because it comes from the production compilation, the JavaScript, CSS and source maps in the report match what you deploy, and CI does one compile instead of two. The [package bundling guide](https://nextjs.org/docs/app/guides/package-bundling) covers reading the report.
+
+## Per-link navigation prefetching
+
+16.4 added `navigation()` from `next/cache`, which keeps a subtree out of prefetches until the user actually navigates. That's good for lists of links, but sometimes one link is very likely to be clicked next. In 16.5, `<Link prefetch="navigation">` prefetches that deferred content too, for just that link.
+
+```tsx
+// app/message/[id]/page.tsx (excerpt)
+import { navigation } from "next/cache";
+import { getThread } from "@/lib/data";
+
+async function Thread({ id }: { id: string }) {
+  await navigation(); // left out of normal prefetches
+  const thread = await getThread(id);
+  return (
+    <ul>
+      {thread.map((m) => (
+        <li key={m.id}>{m.body}</li>
+      ))}
+    </ul>
+  );
+}
+```
+
+```tsx
+// app/page.tsx
+import Link from "next/link";
+
+export default function Inbox() {
+  return (
+    <nav>
+      <Link href="/message/1" prefetch>
+        Message 1
+      </Link>
+      {/* Likely next click: prefetch the deferred thread as well */}
+      <Link href="/message/42" prefetch="navigation">
+        Next unread
+      </Link>
+    </nav>
+  );
+}
+```
+
+I built this with `cacheComponents` and `partialPrefetching` on. The build passed, `/message/[id]` was marked as Partial Prerender, and `tsc` rejects unknown values: the `prefetch` type is now `boolean | "auto" | "shell" | "prefetch" | "navigation" | null`. Per the [Link docs](https://nextjs.org/docs/app/api-reference/components/link#prefetch), `"shell"` and `"prefetch"` are just new names for the default and `true`; only `"navigation"` adds behavior, and without Partial Prefetching it acts like `true`.
+
+One caution from the same docs: if the deferred content reads request data such as cookies, each of these prefetches is a server render for one user and one link. Use it on a handful of links, not a whole list.
+
+## Upgrading
+
+The release post gives two options:
+
+```bash
+# Upgrade with a coding agent
+npx next@canary upgrade --agent=latest
+
+# Or upgrade manually
+npm install next@latest
+```
+
+Note the `@canary` on the agent command; that's how the post writes it. There's also `npx next@canary upgrade --ci`, which opens a pull request adding a GitHub Actions workflow. Once merged, it checks for new releases daily and has Codex or Claude Code open an upgrade PR for you to review. That's convenient, but it means an agent with API keys in your repo secrets. If you set it up, review those PRs like any other; I wrote about that in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+
+The [GitHub release notes](https://github.com/vercel/next.js/releases/tag/v16.5.0) have no "breaking changes" section, but a few things behave differently. Two I hit myself:
+
+- **`next build` fails early if `NODE_ENV=development`.** I ran `NODE_ENV=development npx next build` and it stopped with a message telling you to remove `NODE_ENV` from the environment (or enable `experimental.allowDevelopmentBuild` if you really want a dev build). Check Dockerfiles and CI env settings.
+- **`next dev` writes to `AGENTS.md`.** On first start it printed "Generated AGENTS.md for AI agents" and added a second managed block with upgrade reminders. Per the [agentRules docs](https://nextjs.org/docs/app/api-reference/config/next-config-js/agentRules), 16.5 re-syncs these blocks on every startup. Set `agentRules: false` and `experimental.agentUpgrade: false` if you'd rather not. More on that file in my [AGENTS.md guide](/blog/agents-md-guide).
+
+From the release notes only (not tested): the `experimental.lockDistDir` opt-out was removed, and `optimizeImage` was removed from the public `next/image-optimizer-transform` API.
+
+## The experimental bits
+
+**Go Route Handlers.** With Go 1.24+ and `experimental.goRoutes: true`, a `route.go` file in `app/` is compiled by Turbopack into a native executable served at that path. Your handler is a `func GET(w http.ResponseWriter, r *http.Request)` in `package route`. I didn't run it because I don't have a use for it yet, but the config option is in the 16.5 types.
+
+**Safe mode for image optimization.** `experimental.imgOptSafeMode: true` swaps in an implementation using memory-safe decoders, process isolation and seccomp sandboxing. It may be ignored on platforms with their own image service, such as Vercel. If you self-host and accept user-uploaded images, it's worth trying in staging. My test build accepted the flag and listed it under "Experiments".
+
+## Should you upgrade?
+
+For most App Router apps, yes, and it should be a quiet upgrade. The build speed and cache cleanup come for free, and I didn't find anything in the release notes that requires code changes beyond the `NODE_ENV` check.
+
+Upgrade sooner if you use `'use cache: remote'` with frequent deploys (fewer cold misses after each release) or your CI builds are slow or close to memory limits. If you haven't adopted Cache Components yet, 16.5 doesn't force you to, but it makes the remote cache much more useful, which removes one reason I gave in the 16.4 post for waiting.
+
+## FAQ
+
+### Is Next.js 16.5 a breaking upgrade from 16.4?
+
+There's no breaking changes section in the release notes. The changes I'd check are that `next build` now fails when `NODE_ENV=development` and that `next dev` keeps managed blocks in `AGENTS.md` up to date.
+
+### Do 'use cache' entries persist across deployments now?
+
+Only `'use cache: remote'` entries, in Turbopack production builds, and only when the function's code, imports and the env values it reads haven't changed. In-memory `'use cache'` still starts empty on each deployment.
+
+### What does prefetch="navigation" do on a Link?
+
+With Partial Prefetching enabled, it also prefetches content that the target page defers with `await navigation()`. Without Partial Prefetching it behaves like `prefetch={true}`.
+
+### What's the upgrade command for Next.js 16.5?
+
+The release post recommends `npx next@canary upgrade --agent=latest` to let a coding agent do it, or `npm install next@latest` to upgrade by hand.
+
+### Can I write Next.js routes in Go now?
+
+Experimentally. Enable `experimental.goRoutes`, install Go 1.24 or later, and add a `route.go` file. It isn't marked stable, so I wouldn't use it in production yet.

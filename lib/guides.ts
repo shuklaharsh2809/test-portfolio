@@ -52,7 +52,7 @@ export const guides: readonly Guide[] = [
         title: "Performance",
         intro:
           "Most slow React Native screens are slow lists. Measure on a real, mid-range phone first, then fix what you find.",
-        slugs: ["react-native-slow-list-flatlist-flashlist"],
+        slugs: ["react-native-app-startup-performance", "react-native-slow-list-flatlist-flashlist"],
       },
       {
         title: "Shipping safely",
@@ -86,6 +86,7 @@ export const guides: readonly Guide[] = [
           "ai-agents-who-makes-sure-its-right",
           "agents-md-guide",
           "claude-code-code-mode",
+          "ai-agent-test-react-native-app-expo-simulators",
           "how-to-review-ai-generated-code",
         ],
       },
