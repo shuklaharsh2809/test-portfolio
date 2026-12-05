@@ -1,0 +1,125 @@
+---
+title: 'GitHub Copilot Code Review Now Uses Multiple Reviewers: Lite, Balanced and Max Explained'
+summary: >-
+  GitHub rebuilt Copilot code review around several independent AI reviewers. What the Lite, Balanced and Max tiers run, what GitHub's numbers show, and how to set it up well.
+publishedAt: 2026-12-05
+draft: false
+tags:
+  - AI
+  - Code Review
+  - GitHub
+  - Developer Tools
+cover: /blog/github-copilot-code-review-multiple-reviewers/cover.jpg
+---
+GitHub has rebuilt Copilot code review around a simple idea: instead of asking one strong model to review a pull request, send it to several independent reviewers and combine what they find. In [a November 30 engineering post](https://github.blog/ai-and-ml/github-copilot/more-agents-fewer-blind-spots-inside-github-copilot-code-review/), the team says that at a similar price, "several smaller, independent reviewers using complementary models" often beat a single reviewer on a stronger model. They used that to rebuild the existing Lite and Balanced tiers and to launch a new Max tier.
+
+I haven't run these tiers on my own repositories, so this post is not a hands-on review. I read GitHub's post, [the Max changelog](https://github.blog/changelog/2026-10-28-copilot-code-review-merge-with-confidence-with-max-and-approvals) and the current Copilot docs, and checked the details that matter if you want to turn this on for a team: what each tier runs, what it costs, how to configure it and what the numbers actually say.
+
+![Copilot code review tiers: one pull request goes to several independent reviewers, Lite combines their findings by voting, Balanced and Max use an aggregation agent, and the result is one review comment that a human still approves](/blog/github-copilot-code-review-multiple-reviewers/copilot-review-tiers.jpg)
+
+## What each tier actually runs
+
+The reports this week summarized Max as "eight reviewers across three models." That's correct, but one detail is easy to miss: only Max mixes models. Lite and Balanced run several copies of the same model. Here's the configuration from GitHub's post, which it calls a snapshot that will change as new models arrive:
+
+| Tier | Reviewers | How findings are combined |
+| --- | --- | --- |
+| Lite | 4× GPT-5.6 Luna | Voting |
+| Balanced | 3× GPT-6.1 Sol | Agentic aggregation by GPT-6 Astra |
+| Max | 4× GPT-6.1 Sol, 2× Claude Opus 5.5, 2× GPT-6 Astra | Agentic aggregation by GPT-6.1 Sol |
+
+Every tier uses the same tools and the same review prompt. The tier only decides how much effort goes into each review.
+
+The two ways of combining findings are worth understanding, because they explain the noise you'll see:
+
+- **Voting** deduplicates findings, counts how many reviewers flagged each one, and drops anything below a threshold, "on the assumption that fewer votes signals lower confidence." It's fast and cheap.
+- **Agentic aggregation** gives the findings to another model that reconciles them, resolves disagreements, removes false positives and filters nits. It's slower and costs more, and GitHub says it produced better findings in their experiments.
+
+The [Copilot code review docs](https://docs.github.com/en/copilot/concepts/agents/code-review) also list a fourth option, **Adaptive**, where Copilot picks Lite, Balanced or Max per pull request without going above your configured maximum. Max and Adaptive are in public preview. Balanced is the default.
+
+## Why several reviewers catch more
+
+GitHub's argument has two parts.
+
+The first is basic probability. If a reviewer has a 60% chance of catching a given bug, two independent runs catch it 84% of the time and three runs 94% of the time, following `1 - (1 - p)^n`. Each run costs the same again.
+
+The second part is why Max mixes models. Repeating the same model shows "diminishing returns after the third run," and the post says "some bugs remain difficult for a given model to flag, no matter how many times it reviews a pull request." Different models have different blind spots. On [ReviewBench](https://review-bench.ai/), an open benchmark of code review agents, GitHub compared running GPT-6.1 Sol or Claude Opus 5.5 repeatedly against mixing the two. At a budget of $3 per pull request, the best single-model setup caught 61.3% of critical bugs and the mix caught 66.2%.
+
+That's a real but modest gain, about 5 points. (The post's text says 4.9 points and its chart caption says 4.70, a small inconsistency in GitHub's own write-up.) I read it as "mixing models is a cheap win," not "ensembles solve review."
+
+## The numbers GitHub published
+
+GitHub tuned Lite and Balanced with online experiments on about 1.4 million pull requests between September 16 and October 7, and evaluated Max on about 30,000 internal reviews at GitHub and Microsoft from October 2 to 7. Precision is the share of findings that were real issues. Recall is estimated by comparing a review's findings with what other agents or humans found.
+
+| Metric | Lite | Balanced | Max |
+| --- | --- | --- | --- |
+| Precision | 69% | 75% | 73% |
+| Recall (estimated) | 57% | 61% | 67% |
+| Findings per review | 1.24 | 1.14 | 2.01 |
+| Critical findings addressed | 59.9% | 70.0% | 76.3% |
+| Median cost per review | $0.19 | $1.18 | $7.90 |
+| Median time | 4 min | 4 min | 12 min |
+
+A few things stand out to me:
+
+- **Max costs about 40 times Lite** for 10 more points of estimated recall. GitHub says each tier targets roughly 6 times the cost of the one below.
+- **Max isn't more precise than Balanced.** It finds more, and a slightly smaller share of what it finds is real. You get more comments to read.
+- **Recall is an estimate.** It's measured against what other reviewers found, so bugs that nobody found aren't counted. Even Max misses about a third of the issues GitHub could find.
+- **Max on internal reviews is not the same population** as Lite and Balanced on 1.4 million mixed pull requests, so the columns aren't a perfectly controlled comparison.
+
+GitHub's own advice matches the numbers: Lite for frequent reviews while you iterate, Max for a thorough pass before merging when a missed bug costs more than the review.
+
+## Pricing and plans
+
+The docs now describe code review usage in **AI credits**, not premium requests, with estimated averages of about $0.25 for Lite, $1.50 for Balanced and $10 for Max per review. An automatic review is billed to the pull request author and a manually requested one to the requester. Bot-authored pull requests are billed to the organization.
+
+The changelog lists Copilot Pro, Pro+, Max, Business and Enterprise. Copilot Free doesn't include code review. On Business and Enterprise, organization members without a Copilot license can get reviews on GitHub.com if admins enable the relevant AI credits policies, billed to the organization.
+
+The changelog also made **Copilot approvals** generally available. It's off by default. When enabled, Copilot's approval can count toward required approvals, and new commits dismiss it like a human approval. Repository admins can limit it to file paths that match up to 15 globs.
+
+## How to set it up
+
+**Pick an effort level.** In the repository, go to **Settings → Copilot → Code review** and set "Review effort level" (Lite, Balanced, Max or Adaptive). "Maximum review effort" caps what anyone can pick. Organizations and enterprises can set both defaults; lower levels can override a default but not exceed a cap. You can also choose Max for one pull request from the Reviewers menu.
+
+**Turn on automatic reviews with a ruleset.** Per the [automatic review docs](https://docs.github.com/en/copilot/how-tos/copilot-on-github/set-up-copilot/configure-automatic-review): **Settings → Rulesets → New ruleset → New branch ruleset**, set enforcement to Active, add target branches, then select **Automatically request Copilot code review**. "Review new pushes" re-reviews every push; without it, Copilot reviews a pull request once. "Review draft pull requests" is optional.
+
+**Give the reviewers context.** GitHub's post says your repository's context "sets what it knows to look for, including your team's conventions, the exceptions you allow, and the mistakes your reviewers keep catching." Copilot code review reads [custom instructions](https://docs.github.com/en/copilot/how-tos/configure-custom-instructions/add-repository-instructions) from `.github/copilot-instructions.md`, path-specific files in `.github/instructions/` and `AGENTS.md` (I covered that format in [my AGENTS.md guide](/blog/agents-md-guide)). A path-specific file for a React Native and Next.js repo might look like this:
+
+```markdown
+---
+applyTo: "app/api/**/*.ts,lib/billing/**/*.ts"
+---
+- Every route handler must check the session and scope queries to the user's account.
+- Flag any new dependency in package.json; dependencies get a human check.
+- Ignore formatting and import order. Prettier and ESLint handle them.
+- Prefer comments about correctness and security over style.
+```
+
+If a file is only meant for the coding agent, add `excludeAgent: "code-review"` to its frontmatter. One useful detail from the docs: Copilot reads instructions from the head branch, so you can test a change to your review rules inside the same pull request.
+
+## Using AI review well in a team
+
+A few rules I'd follow, based on what GitHub published and what I wrote about [reviewing AI-generated code](/blog/how-to-review-ai-generated-code):
+
+- **It's a first pass, not the approval.** GitHub's docs say Copilot "may miss problems or make mistakes" and should be supplemented with human review. With recall estimated at 57 to 67%, a clean AI review means "nothing obvious," not "safe." Someone still owns the merge, which is the point of [who makes sure an agent's work is right](/blog/ai-agents-who-makes-sure-its-right).
+- **Be careful with approvals counting toward merges.** If you enable it, keep it to low-risk paths like docs or copy, and keep auth, payments and data access behind a human.
+- **Budget for noise.** Even at Balanced, about one in four findings isn't a real issue. Tell the team it's fine to resolve a wrong comment without arguing with it, and mark real false positives so you can see the trend.
+- **Match the tier to the risk.** Lite on drafts and pushes, Max only where a missed bug is expensive. Running Max on every push to every pull request gets costly fast.
+- **Fix the instructions, not the comments.** If the reviewer keeps flagging something your team allows, add it to the instructions file. That's cheaper than everyone ignoring the same comment for months.
+
+## FAQ
+
+### How many reviewers does Copilot code review Max use?
+
+Max runs eight reviewers: four GPT-6.1 Sol, two Claude Opus 5.5 and two GPT-6 Astra, with a GPT-6.1 Sol agent combining their findings. GitHub calls this a snapshot that will change as models change.
+
+### Do Lite and Balanced also use different models?
+
+No. Lite runs four GPT-5.6 Luna reviewers combined by voting, and Balanced runs three GPT-6.1 Sol reviewers with a GPT-6 Astra aggregator. Only Max mixes models from different providers.
+
+### How much does a Copilot code review cost?
+
+GitHub reported median costs of $0.19 for Lite, $1.18 for Balanced and $7.90 for Max per review, and the docs estimate averages of about $0.25, $1.50 and $10 in AI credits. Actual cost varies with the pull request.
+
+### Can Copilot replace human code review?
+
+No. GitHub's own estimates put recall between 57% and 67%, and the docs tell you to validate its feedback and keep human review. Use it to catch issues earlier, and keep a person responsible for the merge.
