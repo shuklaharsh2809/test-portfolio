@@ -28,6 +28,8 @@ TypeScript *was* installed. Next.js installed it again anyway, npm said everythi
 
 Here's what changed, why it breaks things, and the setup I tested that gives you TypeScript 7's speed without breaking your tools.
 
+> **Update (December 5, 2026):** the crash below happened on Next.js 16.2.9. Since Next.js 16.3, `next build` runs your project's `tsc` command by default instead of loading the compiler API, and I've since confirmed that `next build` on Next.js 16.5 works with TypeScript 7.0.2 and 7.1 RC. On a current Next.js, the side-by-side setup is still useful for tools like typescript-eslint. Details in my [TypeScript 7.1 RC post](/blog/typescript-7-1-rc-api).
+
 ![The TypeScript 7 side-by-side setup: the typescript package name points to TypeScript 6 for tools like Next.js and typescript-eslint that need the compiler API, while @typescript/native points to TypeScript 7 and provides the fast tsc command](/blog/typescript-7-upgrade-nextjs/side-by-side.jpg)
 
 ## What TypeScript 7 is

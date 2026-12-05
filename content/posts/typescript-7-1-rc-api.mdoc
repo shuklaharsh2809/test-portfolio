@@ -1,0 +1,182 @@
+---
+title: 'TypeScript 7.1 RC: The New API, and Can You Drop TypeScript 6 Yet?'
+summary: >-
+  TypeScript 7.1 RC ships the new compiler API that 7.0 was missing. I tested it with next build, ran the API myself, and checked which tools can finally leave TypeScript 6 behind.
+publishedAt: 2026-12-05
+draft: false
+tags:
+  - TypeScript
+  - Next.js
+  - Tooling
+cover: /blog/typescript-7-1-rc-api/cover.jpg
+---
+A week ago I wrote about [how TypeScript 7 broke my Next.js build](/blog/typescript-7-upgrade-nextjs) and the side-by-side setup that fixes it: keep TypeScript 6 under the `typescript` name for tools, and install TypeScript 7 under an alias for the fast `tsc`. The missing piece was an API. TypeScript 7.0 shipped without one, and Microsoft said 7.1 would bring a new one.
+
+On December 4, Microsoft [announced the TypeScript 7.1 RC](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-rc/), and the API is there. I installed `typescript@7.1.1-rc`, tested it with `next build` on Next.js 16.5.0, ran the new API, and checked each tool that was stuck on TypeScript 6. The short version: the API is real, but it's a *new* API, so most tools still have porting work to do.
+
+![How TypeScript 7.1 is split up: the typescript package root still exports only the version, the new API lives in subpath entry points like typescript/sync, typescript/async, typescript/fs and typescript/ast, Next.js 16.5 runs the tsc CLI and works, while typescript-eslint, Angular, and Vue still need TypeScript 6](/blog/typescript-7-1-rc-api/ts71-api-map.jpg)
+
+## What's in TypeScript 7.1
+
+TypeScript 7.1 is the first 7.x release with a programmatic API. Beyond that, the [RC post](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-rc/) lists:
+
+- **A new API**, split into several entry points (more below).
+- **Content mappers**, a plugin point that lets `.vue`, `.svelte`, `.astro` and similar files be type-checked by `tsc` itself.
+- **`--target es2026`** as a stable target and lib, covering things like `Math.sumPrecise()`, `Error.isError()`, `Map.prototype.getOrInsert()`, `Uint8Array.fromBase64()` and `Array.fromAsync()`.
+- **Import attributes in ambient module declarations**, so you can write `declare module "*" with { type: "text" }` and get an error when an import forgets the attribute.
+- **Source phase imports** (`import source mod from "./x.wasm"`).
+- **Faster and leaner.** Microsoft's numbers compared to 7.0 range from 1.2x faster on bluesky to 2.2x on mui-docs, with memory down 27% to 49%.
+- **One stricter check** to watch for: conditional types that distribute over a type parameter no longer let that parameter satisfy constraints written against the original, undistributed type.
+
+### What changed since the beta
+
+The [7.1 beta](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1-beta/) came out on October 20 and already had the API, snapshots and content mappers. Comparing the two posts, the RC adds:
+
+- A `createFileSystemFromSnapshot()` helper, to carry virtual files forward into newer snapshots.
+- A new `--disableDynamicImportExtensionRewriting` compiler option.
+- An experimental WebAssembly build (`@typescript/typescript-wasip1-wasm`) and a `typescript/wasm` entry point, for browsers and WASI runtimes.
+- More speed and memory improvements.
+
+## The new API is not the old API
+
+This is the part to understand before you upgrade anything. I unpacked the 7.1.1-rc package, and its root entry point is still the same tiny file as in 7.0:
+
+```js
+// node_modules/typescript/lib/version.cjs (TypeScript 7.1.1-rc)
+const { version } = require("../package.json");
+exports.version = version;
+exports.versionMajorMinor = "7.1";
+```
+
+There is still no `lib/typescript.js`, and `require("typescript").createProgram` is `undefined`. The API lives in subpath exports instead:
+
+| Entry point | What it's for |
+| --- | --- |
+| `typescript/sync` | Synchronous client: programs, type checker, compiler options |
+| `typescript/async` | The same, Promise-based |
+| `typescript/fs` | Virtual and layered file systems |
+| `typescript/ast` | Node types and enums like `SyntaxKind` and `ScriptTarget` |
+| `typescript/ast/is` | Node type guards |
+| `typescript/ast/factory` | `create*` and `update*` node functions |
+| `typescript/wasm` | Experimental WebAssembly entry point |
+
+The package's `exports` map has a few more (`typescript/path`, `typescript/ast/visitor` and others) that the announcement doesn't cover yet.
+
+So any tool written against `import ts from "typescript"` doesn't just start working on 7.1. It has to be ported to these new modules. That's why the rest of this post is mostly about which tools have done that work.
+
+### Disposables and snapshots
+
+The compiler runs in Go, and the JavaScript side talks to it. Objects like `API`, `Program` and `Snapshot` hold memory on the Go side, so the garbage collector can't clean them up. You have to dispose of them, either by calling `close()` or `dispose()`, or with the `using` keyword so they're released when they go out of scope. The async client uses `await using`.
+
+A snapshot is the state of your programs at one point in time. You can derive a new snapshot from an old one with only the changed files, instead of rebuilding everything. I ran the snapshot example from the RC post almost unchanged:
+
+```ts
+import { ScriptTarget } from "typescript/ast";
+import { createFileSystemLayer, createFileSystemWithLib } from "typescript/fs";
+import { API } from "typescript/sync";
+import { resolve } from "node:path";
+
+const fileName = resolve("virtual.ts");
+
+using api = new API();
+using before = api.createSnapshot({
+  fileSystem: createFileSystemWithLib([
+    [fileName, 'export const answer: number = "forty-two";'],
+  ]),
+  createPrograms: [
+    {
+      rootFiles: [fileName],
+      compilerOptions: { strict: true, noEmit: true, target: ScriptTarget.ES2022 },
+    },
+  ],
+});
+
+using beforeProgram = before.operation.createdPrograms[0];
+console.log("before:", beforeProgram.getSemanticDiagnostics().length);
+
+using after = before.update({
+  fileSystem: createFileSystemLayer([[fileName, "export const answer: number = 42;"]]),
+  ensurePrograms: [beforeProgram.id],
+});
+
+using afterProgram = after.getProgram(beforeProgram.id);
+if (!afterProgram) throw new Error("program not found");
+console.log("after:", afterProgram.getSemanticDiagnostics().length);
+console.log("before again:", beforeProgram.getSemanticDiagnostics().length);
+```
+
+It type-checked cleanly with the 7.1 `tsc` (using `--target es2026`), and running it with Node 24 printed `before: 1`, `after: 0`, `before again: 1`, matching the docs. The file never exists on disk; both versions live in the virtual file system, and the old snapshot stays usable after the update.
+
+If you write codemods, internal lint scripts or code generators, this is the API to try now. Microsoft says it's still working with partner teams on ergonomics, so expect some changes.
+
+## Does next build work with TypeScript 7.1?
+
+Yes. I created a minimal App Router app with `next@16.5.0` and `typescript@7.1.1-rc` (no TypeScript 6 anywhere), and `next build` passed, including its "Running TypeScript" step. I then added a file with a deliberate type error, and the build failed with `error TS2322` as it should. Adding a `next.config.ts` also worked.
+
+But I have to correct my own framing here: **this has nothing to do with the 7.1 API.** I ran the same app with TypeScript 7.0.2 and it passed too. My earlier post tested Next.js 16.2.9, which checks for `typescript/lib/typescript.js`. Since [Next.js 16.3.0](https://github.com/vercel/next.js/releases/tag/v16.3.0), Next [runs your project's `tsc` command by default](https://github.com/vercel/next.js/pull/96497) instead of loading the compiler API. In 16.5.0 that's the `experimental.useTypeScriptCli` option, which defaults to `true`. When I set it to `false`, the build stopped with a clear message:
+
+```text
+TypeScript 7.0.2 does not provide the compiler API required by Next.js. Set experimental.useTypeScriptCli back to true in your Next.js config to use the TypeScript CLI, or install TypeScript 6 instead.
+```
+
+So if `next build` is your only reason for the alias, upgrading Next.js to 16.3 or later is the real fix. There's also an open PR to [support 7.1 content mappers in `next build`](https://github.com/vercel/next.js/pull/99544). For the rest of the 16.5 release, see [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new).
+
+## Where the other tools stand
+
+I checked each tool's own repo and npm metadata today:
+
+| Tool | Status on December 5, 2026 |
+| --- | --- |
+| typescript-eslint 8.74.0 | `typescript` peer is `>=4.8.4 <6.1.0`. An experimental 7.1 backend landed in [8.73.0](https://github.com/typescript-eslint/typescript-eslint/pull/12803), but it still needs TypeScript 6 installed |
+| eslint-config-next | TypeScript peer [narrowed to `<6.1.0`](https://github.com/vercel/next.js/pull/101247); the [Next.js ESLint docs](https://nextjs.org/docs/app/api-reference/config/eslint) recommend the TypeScript 6 alias |
+| Angular (`@angular/compiler-cli` 22.3.2) | `typescript` peer is `>=6.0 <6.1` |
+| Vue | Content mapper is a [draft PR](https://github.com/vuejs/language-tools/pull/6170) |
+| Svelte | Content mapper [merged into language-tools](https://github.com/sveltejs/language-tools/pull/3111); `svelte-check` 4.7.9 peer is still `^5.0.0` or `^6.0.0` |
+| Astro | [`@astrojs/ts-content-mapper`](https://github.com/withastro/astro/pull/17835) 0.2.0 is on npm; `@astrojs/check` peer is still `^5.0.0` or `^6.0.0` |
+
+On typescript-eslint, the new backend is turned on with `parserOptions.projectService: { EXPERIMENTAL_backend: 'tsgo' }` and talks to TypeScript 7.1 over IPC. The PR's own benchmarks show it up to about 1.7x slower than the classic backend on large projects, because 7.1 doesn't yet have the bulk APIs it needs. A maintainer said in [a related issue](https://github.com/typescript-eslint/typescript-eslint/issues/13181) that it "is not yet ready for use." The [tracking issue](https://github.com/typescript-eslint/typescript-eslint/issues/10940) is still open.
+
+One side effect to know about: since 8.73.0, `@typescript-eslint/typescript-estree` declares an optional peer on `@typescript/native` that wants 7.1. If you followed my earlier setup with `@typescript/native` aliased to 7.0.2, strict pnpm installs fail with an unmet peer error. It's [reported as a bug](https://github.com/typescript-eslint/typescript-eslint/issues/13294) and still open.
+
+## Can you drop the @typescript/typescript6 alias?
+
+It depends on what imports `typescript` in your project:
+
+- **Next.js 16.3+ app with no typescript-eslint:** yes. Install TypeScript 7 as plain `typescript`. My test app built fine with only 7.1.1-rc.
+- **Anything using typescript-eslint** (including `eslint-config-next`'s TypeScript rules): no. Keep TypeScript 6 as `typescript`.
+- **Angular:** no, the compiler still requires 6.0.
+- **Vue, Svelte, Astro:** not for the stable toolchain yet. The content mapper route is the future, but the published checkers still list TypeScript 5 or 6.
+
+A quick way to check your own project is `npm ls typescript`. Any package that pulls in `typescript` with a peer range ending below 7 still needs the old API.
+
+## When does 7.1 ship?
+
+Microsoft says 7.1 is feature-complete and expects "very few changes apart from critical bug fixes ahead of the stable release in the next two weeks." Today `npm install typescript` still gives you 7.0.2; the RC is on the `rc` tag:
+
+```bash
+npm install -D typescript@rc
+```
+
+I'd try the RC on a branch now, especially if you have the distributive conditional type pattern above, and wait for the stable release before changing CI.
+
+## FAQ
+
+### Does TypeScript 7.1 fix next build?
+
+`next build` already works with TypeScript 7 from Next.js 16.3.0 on, because Next runs the `tsc` CLI by default. I confirmed this with Next.js 16.5.0 on both TypeScript 7.0.2 and 7.1.1-rc. On older Next.js versions, upgrade Next.js rather than waiting for 7.1.
+
+### Can I `import ts from "typescript"` in TypeScript 7.1?
+
+You can, but you only get `version` and `versionMajorMinor`. The API is in new entry points like `typescript/sync` and `typescript/async`, and it's a different API, not the TypeScript 6 one.
+
+### Does typescript-eslint support TypeScript 7.1?
+
+Not in a stable way yet. Version 8.73.0 added an experimental 7.1 backend, but it still needs TypeScript 6 installed and the maintainers say it isn't ready for use. Keep the side-by-side setup for now.
+
+### Why do I need `using` with the new API?
+
+`API`, `Program` and `Snapshot` objects hold memory in the Go compiler process that JavaScript's garbage collector can't free. `using` disposes of them automatically when they go out of scope; otherwise call `close()` or `dispose()` yourself.
+
+### When is the stable TypeScript 7.1 release?
+
+Microsoft's December 4 RC post says the stable release is expected within the next two weeks.

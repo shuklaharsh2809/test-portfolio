@@ -1,0 +1,171 @@
+---
+title: 'Storybook 11 for AI Agents: Skills, Headless CLI and Component Manifests'
+summary: >-
+  Storybook 11 shipped on December 1 with agent skills, a headless tools CLI and component manifests. What's new, what breaks, how to upgrade, and where React Native stands.
+publishedAt: 2026-12-05
+draft: false
+tags:
+  - Storybook
+  - React
+  - AI Agents
+  - Frontend
+cover: /blog/storybook-11-ai-agents-guide/cover.jpg
+---
+Storybook 11 came out on December 1, and most of the coverage this week has called it "all about agents." That's fair. The [release post](https://storybook.js.org/blog/storybook-11/) calls it "the shared UI workshop for humans and agents", and the [v11.0.0 release notes](https://github.com/storybookjs/storybook/releases/tag/v11.0.0) say "agent-ready React, Vue, Angular, Web Components, Svelte." On npm, `storybook@latest` is already 11.0.2.
+
+I wanted to know what that actually means in practice, so I read the docs and the migration guide, then set Storybook 11 up in a fresh React + Vite project and ran the new commands myself. Below I cover what shipped, what breaks, how to upgrade, where React Native stands, and a workflow for getting an agent to build UI that matches your design system.
+
+![Storybook 11 agent workflow: the agent reads AGENTS.md, looks up components with the headless tools CLI, writes stories, runs story tests with accessibility checks, and hands you a UI review](/blog/storybook-11-ai-agents-guide/storybook-11-agent-workflow.jpg)
+
+## What actually shipped
+
+There are three pieces for agents, plus the usual major-version cleanup.
+
+| Feature | What it is | Needs a running Storybook? |
+| --- | --- | --- |
+| Skills | Instruction files in `.claude/skills/` and `.agents/skills/`, plus a Storybook section in `AGENTS.md` | No |
+| `storybook tools` | A headless CLI: list components, show props and examples, run story tests | Mostly no |
+| Manifests | `components.json` and `docs.json`, generated from your stories and component types | Only for the dev-server URLs |
+| MCP server | `@storybook/addon-mcp`, the same tools over MCP | Yes |
+
+The release post also mentions type-safe CSF 4 stories, a 29% smaller package, and a UI review page that shows every state an agent changed in one place.
+
+### Skills
+
+According to the [connect docs](https://storybook.js.org/docs/ai/connect), there are seven skills: `storybook-init`, `storybook-setup`, `storybook-upgrade`, `component-docs`, `write-stories`, `test-stories` and `ui-review`. New projects get them from `storybook init`. Existing projects can add them with:
+
+```bash
+npx storybook automigrate skills
+```
+
+The skills ship with a Storybook section in `AGENTS.md`. It tells the agent to look up existing components before editing, write stories for whatever it changes, and run the story tests. If you're new to that file, I covered it in [my AGENTS.md guide](/blog/agents-md-guide).
+
+Storybook also published benchmark numbers: across 650 runs with Opus 5, they report tasks up to 41% faster, up to 31% fewer tokens, and about half as many component-reuse mistakes (around 4% versus 8%). Those are Storybook's numbers. I didn't reproduce them.
+
+### The headless tools CLI
+
+`npx storybook tools` is the part I found most useful. Most tools run locally with no dev server. Here's the full list from `--help` in my project:
+
+```text
+stories preview            Get story preview URLs  [requires running Storybook]
+stories changed            Get changed stories metadata  [local]
+stories find-by-component  Get stories for component files  [local]
+review create              Create Storybook review  [requires running Storybook]
+docs list                  List All Documentation  [local]
+docs show                  Get Documentation  [local]
+docs show-story            Get Documentation for Story  [local]
+test run                   Run Storybook tests  [local]
+```
+
+Every tool can also print JSON with `--json`, so you can use it in scripts as well as hand it to an agent.
+
+### Component manifests
+
+The [manifests reference](https://storybook.js.org/docs/ai/reference/manifests) describes two JSON files. `components.json` holds component names, descriptions, props and usage examples, built from your stories and TypeScript types. `docs.json` holds your MDX pages. A built Storybook serves them at `/manifests/components.json` and `/manifests/docs.json`. The components manifest is on by default for every React framework, including `nextjs`, `nextjs-vite` and `react-native-web-vite`. To keep a story out of it, add `tags: ['!manifest']`.
+
+If you publish your Storybook with Chromatic, the [published Storybook docs](https://storybook.js.org/docs/ai/published-storybook) say it also serves an MCP endpoint at your Storybook URL plus `/mcp`. Agents on other teams can then look up your components without running anything locally.
+
+## What I ran
+
+I scaffolded a React + TypeScript project with `npm create vite@latest`, then ran init without any prompts:
+
+```bash
+npx storybook@11.0.2 init --yes --no-dev --disable-telemetry --features docs test a11y ai
+```
+
+It worked, and three details are worth knowing.
+
+**It noticed it was running inside an agent.** I ran it from a Claude Code session, and the first line said it was "running via an AI agent" and switched to the agent install flow. There's also an `--agent` / `--no-agent` flag to force this either way.
+
+**It warned about TypeScript 7.** The current Vite template ships TypeScript 7.0, and Storybook said TypeScript 7 doesn't include the compiler API it uses to read component types. Its suggested fix is to install both versions side by side, so `tsc` stays on 7 and Storybook reads types through 6:
+
+```json
+{
+  "devDependencies": {
+    "@typescript/native": "npm:typescript@^7.0.2",
+    "typescript": "npm:@typescript/typescript6@^6.0.2"
+  }
+}
+```
+
+I applied that and reinstalled. Without it, Storybook falls back to the deprecated `react-docgen`. If you've already moved a Next.js app to TypeScript 7 ([my TypeScript 7 upgrade notes](/blog/typescript-7-upgrade-nextjs)), you'll hit this too.
+
+**It generated CSF 4 stories.** The example stories use `preview.meta()` and `meta.story()` instead of the old object default export, and `main.ts` uses `defineMain`.
+
+Then I tried the tools. `npx storybook tools docs show --id example-button` printed the Button's TypeScript props, including JSDoc comments and defaults, along with code for the first three stories. That's exactly the context you want an agent to read before it uses a component.
+
+Next, I added a story with a pale background behind the white primary text and ran:
+
+```bash
+npx storybook tools test run src/stories/Button.stories.tsx
+```
+
+All five component tests passed, and the accessibility check flagged the new story: `color-contrast`, ratio 1.14 against an expected 4.5:1. Two things to note. The violation was reported as a warning, and the command still exited with code 0. The output also told the agent to "ask before changing the design" for visual issues like contrast, which I think is the right default. If you want contrast failures to block CI, you'll need to change the a11y settings yourself.
+
+Finally, `npx storybook build` wrote `manifests/components.json`, `docs.json` and a `components.html` debugger into the static output.
+
+## What breaks
+
+From the [official migration guide](https://storybook.js.org/docs/releases/migration-guide) and [MIGRATION.md](https://github.com/storybookjs/storybook/blob/main/MIGRATION.md), these are the changes most likely to affect React and Next.js projects:
+
+- **Node.js 22.12+**, **TypeScript 5.9+**, **React 18+**, **Next.js 15+**, **Vite 6.3+**, **Vitest 4+** for the Vitest addon.
+- **`@storybook/nextjs` (Webpack) is deprecated** and will be removed in Storybook 12. Move to `@storybook/nextjs-vite` with `npx storybook automigrate nextjs-to-nextjs-vite`. That migration doesn't touch `webpackFinal`, so you have to port custom Webpack config to `viteFinal` by hand.
+- **`@storybook/test-runner` is no longer supported.** Use the Vitest addon. The upgrade blocks while the test-runner is installed.
+- **Create React App and Yarn Plug'n'Play support are removed.**
+- **Reading `argTypes` from the story context now throws.** Read `args` instead.
+- **`storybook dev` no longer opens a browser**, and `storybook ai setup` is replaced by `storybook skills setup`.
+- **Server-side docgen is on by default.** React reads props from TypeScript types, so `propTypes` are no longer read.
+
+CSF 3 still works. CSF 4 is the recommended format, and `npx storybook automigrate csf-factories` converts existing files.
+
+## How to upgrade
+
+```bash
+npx storybook@latest upgrade
+```
+
+That's the command in the release post, and `latest` now points to 11.x. One version of the migration guide page still shows `storybook@next`, which made sense during the prerelease. The upgrade finds every Storybook project in the repo, checks blocking requirements, and asks before each automigration. If you're on Storybook 9 or older, upgrade to 10 first, because the 11 upgrade doesn't include the older automigrations. I didn't run an upgrade on an existing project, only a fresh init.
+
+If you used the Storybook 10 MCP addon, the docs suggest removing it once you install skills, so the agent doesn't get the same instructions twice:
+
+```bash
+npx storybook remove @storybook/addon-mcp
+```
+
+## React Native: where it stands
+
+[`@storybook/react-native` 11.0.0](https://github.com/storybookjs/react-native/releases/tag/v11.0.0) shipped the same day, and 11.0.1 requires `storybook ^11.0.0` as a peer dependency. According to its [migration notes](https://github.com/storybookjs/react-native/blob/next/MIGRATION.md), Actions, Backgrounds and Controls are now built in, so you can uninstall those three on-device addons. On-device addons must be listed in `deviceAddons`. CSF factories and story tags are now supported.
+
+For agents, React Native is behind the web frameworks. The official skills and the `tools` CLI target the web frameworks. React Native Web (`react-native-web-vite`) gets the `AGENTS.md` section and the components manifest. The on-device package has had an experimental MCP endpoint since 10.3, which you turn on with `experimental_mcp: true` in `withStorybook` ([MCP configuration](https://github.com/storybookjs/react-native/blob/next/docs/docs/intro/configuration/mcp-configuration.md)). The release post says official tools and skills for React Native are planned for 11.x. Until then, I'd pair an agent with a running simulator, as I described in [testing a React Native app with an AI agent on Expo simulators](/blog/ai-agent-test-react-native-app-expo-simulators).
+
+## A workflow for design-system-aware agents
+
+This is how I'd set it up for a React or Next.js app with a component library:
+
+1. **Document the components properly.** Add JSDoc to components and props, and write stories for the variants you want reused. The manifest is only as good as what you put into it. Hide internal stories with `!manifest`.
+2. **Install the skills and commit them**, including `skills-lock.json` and the `AGENTS.md` section, so every developer and agent uses the same version.
+3. **Ask for the feature normally**, for example "add an empty state to the orders page." The `AGENTS.md` section tells the agent to run `/component-docs` first, which uses `docs list` and `docs show` to find your `EmptyState` or `Button` instead of creating a new one.
+4. **Let the agent check its own work** with `npx storybook tools test run --changed`, which runs only the stories its changes affect.
+5. **Review the result in the UI review**, then review the diff. The checklist from [how to review AI-generated code](/blog/how-to-review-ai-generated-code) applies as-is: passing story tests don't prove the right component was used.
+
+## FAQ
+
+### When was Storybook 11 released?
+
+Storybook 11.0.0 was published on December 1, 2026. Patch releases 11.0.1 and 11.0.2 followed on December 2 and 3.
+
+### Do I need the MCP server to use Storybook with AI agents?
+
+No. The skills and the `storybook tools` CLI work without a running Storybook. The MCP server (`@storybook/addon-mcp`) is still supported if you prefer MCP, but it needs the dev server running.
+
+### Does Storybook 11 work with Next.js?
+
+Yes, with Next.js 15 or newer. The Webpack-based `@storybook/nextjs` is deprecated, so plan to move to `@storybook/nextjs-vite` before Storybook 12.
+
+### Does Storybook 11 support React Native?
+
+Yes. `@storybook/react-native` 11 is out and requires Storybook 11. The official agent skills and tools for React Native are planned for a later 11.x release.
+
+### Why does Storybook warn about TypeScript 7?
+
+TypeScript 7.0 doesn't include the compiler API that Storybook uses to read component types. Install TypeScript 6 as the `typescript` package next to TypeScript 7, as the CLI suggests, or Storybook falls back to the deprecated `react-docgen`.

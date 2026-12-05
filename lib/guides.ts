@@ -87,7 +87,9 @@ export const guides: readonly Guide[] = [
           "agents-md-guide",
           "claude-code-code-mode",
           "ai-agent-test-react-native-app-expo-simulators",
+          "storybook-11-ai-agents-guide",
           "how-to-review-ai-generated-code",
+          "github-copilot-code-review-multiple-reviewers",
         ],
       },
       {
