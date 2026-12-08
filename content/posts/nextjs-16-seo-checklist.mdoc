@@ -1,0 +1,342 @@
+---
+title: 'Technical SEO Checklist for Next.js 16 (App Router)'
+summary: >-
+  A practical technical SEO checklist for the Next.js 16 App Router: metadata, canonicals, sitemaps, OG images, JSON-LD, status codes and redirects. Checked against my own site's live HTML.
+publishedAt: 2026-12-08
+draft: false
+tags:
+  - Next.js
+  - SEO
+  - React
+  - Web Development
+cover: /blog/nextjs-16-seo-checklist/cover.jpg
+---
+Next.js gives you most of technical SEO for free: server rendering, a typed Metadata API, and file conventions for `sitemap.xml`, `robots.txt` and Open Graph images. But built in doesn't mean set up correctly. A canonical inherited from the wrong layout won't break your build. It just quietly costs you.
+
+This is the checklist I use, with the code. The snippets were type-checked with `tsc` against `next@16.2.9`, the version this site runs. Next.js 16.5 is the latest stable release, and its [release post](https://nextjs.org/blog/next-16-5) doesn't change any of these APIs. I also ran each check against this site's live HTML and found a few gaps of my own.
+
+![How a search crawler reads a Next.js 16 page: robots.txt and sitemap.xml lead it to a URL, redirects and status codes decide whether the URL is valid, the server HTML carries the content, and the head carries the title, canonical, Open Graph tags and JSON-LD](/blog/nextjs-16-seo-checklist/crawler-flow.jpg)
+
+## 1. Root layout: metadataBase and a title template
+
+Set `metadataBase` once in `app/layout.tsx`. Every relative URL in your metadata (canonical, Open Graph images) is resolved against it. Without it, social images fall back to a guessed origin.
+
+```tsx
+// app/layout.tsx
+import type { Metadata } from "next";
+
+export const metadata: Metadata = {
+  metadataBase: new URL("https://example.com"),
+  title: {
+    default: "Acme",
+    template: "%s | Acme",
+  },
+  description: "One clear sentence about what this site is.",
+};
+```
+
+The [`generateMetadata` docs](https://nextjs.org/docs/app/api-reference/functions/generate-metadata#template) list the rules for title templates:
+
+- `template` applies to **child** segments only, not the layout that defines it.
+- `default` is required when you set a `template`.
+- A page can use `title: { absolute: "..." }` to skip the template.
+
+My root layout sets `metadataBase` but uses a plain string title, and each post builds its full title by hand. A template does the same job in one place.
+
+## 2. Per-page metadata, and the merge trap
+
+Use `generateMetadata` for anything with a dynamic segment. In Next.js 16, `params` is a Promise.
+
+```tsx
+// app/blog/[slug]/page.tsx
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { getPost } from "@/lib/blog";
+import { sharedOpenGraph } from "@/app/shared-metadata";
+
+type Props = { params: Promise<{ slug: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { slug } = await params;
+  const post = await getPost(slug);
+  if (!post) notFound();
+
+  const url = `/blog/${post.slug}`;
+  return {
+    title: post.title,
+    description: post.summary,
+    alternates: { canonical: url },
+    openGraph: {
+      ...sharedOpenGraph,
+      type: "article",
+      url,
+      title: post.title,
+      description: post.summary,
+      publishedTime: post.publishedAt,
+    },
+    twitter: { card: "summary_large_image" },
+  };
+}
+```
+
+The trap is merging. Metadata from different segments is **shallowly** merged. If a page sets `openGraph`, the layout's whole `openGraph` object is **replaced**, so `siteName` and `locale` disappear. The docs' fix is a shared object you spread in:
+
+```ts
+// app/shared-metadata.ts
+export const sharedOpenGraph = {
+  siteName: "Acme",
+  locale: "en_US",
+};
+```
+
+Inheritance bites canonicals too. If your root layout sets `alternates: { canonical: "/" }`, every page without its own canonical claims to be a copy of your homepage. Set canonicals per page. To keep a page out of results, use `robots`:
+
+```ts
+export const metadata: Metadata = {
+  robots: { index: false, follow: true },
+};
+```
+
+## 3. How crawlers get metadata when it streams
+
+Since Next.js 15.2, `generateMetadata` can stream. The server sends the page shell first, and the metadata tags are appended to `<body>` once they resolve. The [docs](https://nextjs.org/docs/app/api-reference/functions/generate-metadata#streaming-metadata) say this has been verified with bots that run JavaScript, like Googlebot.
+
+Bots that only read raw HTML get different treatment. Next.js matches the User-Agent against a list of "HTML-limited bots" and, for those, waits for `generateMetadata` and puts the tags in `<head>`. The default list (in `next/dist/shared/lib/router/utils/html-bots.js`) includes `Bingbot`, `facebookexternalhit`, `Twitterbot`, `LinkedInBot`, `Slackbot` and Google's `Google-*` crawlers. Override it with `htmlLimitedBots`, or turn streaming metadata off entirely:
+
+```ts
+// next.config.ts
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  htmlLimitedBots: /.*/,
+};
+
+export default nextConfig;
+```
+
+The docs warn this can slow responses, and the default suits most sites. It also only matters for metadata resolved at request time. A prerendered page has its metadata in `<head>` for everyone. My posts are built ahead of time, and `curl` shows the `<title>` and canonical inside `<head>`.
+
+With Cache Components on, if `generateMetadata` reads runtime data on an otherwise prerenderable page, Next.js raises an error until you cache the data or mark the deferral as intentional.
+
+## 4. sitemap.ts and robots.ts
+
+Both are typed with `MetadataRoute`. Here's my site's `app/robots.ts`, as it is today:
+
+```ts
+// app/robots.ts
+import type { MetadataRoute } from "next";
+import { SITE_URL } from "@/lib/data";
+
+export default function robots(): MetadataRoute.Robots {
+  return {
+    rules: { userAgent: "*", allow: "/", disallow: ["/keystatic", "/api/keystatic"] },
+    sitemap: `${SITE_URL}/sitemap.xml`,
+  };
+}
+```
+
+It blocks the Keystatic admin and points to the sitemap. `rules` also takes an array for per-bot rules, including AI crawlers. I cover those in my [AEO guide for developers](/blog/aeo-answer-engine-optimization-developers).
+
+My `app/sitemap.ts` lists the home page, blog, guides, case studies and every non-draft post, with `lastModified: post.publishedAt` on posts. Use a real content date, not `new Date()`: a date that changes on every build tells crawlers nothing.
+
+For big sites, split the sitemap with `generateSitemaps` (Google's limit is 50,000 URLs per file). In Next.js 16, `id` is a Promise that resolves to a string:
+
+```ts
+// app/products/sitemap.ts
+import type { MetadataRoute } from "next";
+import { countProducts, getProductPage } from "@/lib/products";
+
+const PER_SITEMAP = 50_000;
+
+export async function generateSitemaps() {
+  const total = await countProducts();
+  const count = Math.ceil(total / PER_SITEMAP);
+  return Array.from({ length: count }, (_, id) => ({ id }));
+}
+
+export default async function sitemap(props: {
+  id: Promise<string>;
+}): Promise<MetadataRoute.Sitemap> {
+  const id = Number(await props.id);
+  const products = await getProductPage(id * PER_SITEMAP, PER_SITEMAP);
+  return products.map((product) => ({
+    url: `https://example.com/products/${product.slug}`,
+    lastModified: product.updatedAt,
+  }));
+}
+```
+
+These are served at `/products/sitemap/0.xml`, `/products/sitemap/1.xml` and so on. With Cache Components, the [sitemap docs](https://nextjs.org/docs/app/api-reference/file-conventions/metadata/sitemap) note that uncached data or `new Date()` makes the sitemap render per request. Add `'use cache'` and `cacheLife`, then check `next build` marks `/sitemap.xml` as static (`○`).
+
+## 5. Open Graph images with opengraph-image.tsx
+
+An `opengraph-image.tsx` file in a route segment generates the image and adds `og:image` with its type, size and alt to `<head>`. It's built at build time and cached unless it uses request-time APIs or uncached data.
+
+```tsx
+// app/blog/[slug]/opengraph-image.tsx
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { ImageResponse } from "next/og";
+import { getPost } from "@/lib/blog";
+
+export const alt = "Blog post on example.com";
+export const size = { width: 1200, height: 630 };
+export const contentType = "image/png";
+
+const font = await readFile(join(process.cwd(), "assets/Inter-SemiBold.ttf"));
+
+export default async function Image({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const post = await getPost(slug);
+
+  return new ImageResponse(
+    (
+      <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", padding: 80, fontSize: 64, background: "#0b0c10", color: "#ececf1" }}>
+        {post?.title ?? "example.com"}
+      </div>
+    ),
+    { ...size, fonts: [{ name: "Inter", data: font, style: "normal", weight: 600 }] },
+  );
+}
+```
+
+Limits from the [`ImageResponse` docs](https://nextjs.org/docs/app/api-reference/functions/image-response): flexbox only (no `display: grid`), a 500 KB bundle limit including fonts and images, and `ttf`, `otf` or `woff` fonts.
+
+My site has one at the root: it reads my profile photo with `readFile`, embeds it as a base64 data URL, and renders my name at 1200×630. Posts pass `openGraph.images: [post.cover]`, and a page's explicit `openGraph.images` overrides the file, so the cover wins.
+
+## 6. JSON-LD in a Server Component
+
+The [Next.js JSON-LD guide](https://nextjs.org/docs/app/guides/json-ld) recommends a plain `<script>` tag in the page or layout. `JSON.stringify` doesn't escape HTML, so a `</script>` inside a title could break out of the tag. The docs escape `<` as `\u003c`:
+
+```tsx
+// components/JsonLd.tsx
+export function JsonLd({ data }: { data: Record<string, unknown> }) {
+  return (
+    <script
+      type="application/ld+json"
+      dangerouslySetInnerHTML={{ __html: JSON.stringify(data).replace(/</g, "\\u003c") }}
+    />
+  );
+}
+```
+
+Use a native `<script>`, not `next/script`: JSON-LD is data, not code. The docs suggest `schema-dts` for types. Validate with Google's [Rich Results Test](https://search.google.com/test/rich-results).
+
+My post pages render a `BlogPosting` object (`headline`, `description`, `datePublished`, `author`, `url`), and it's in the live HTML.
+
+## 7. Content in the server HTML
+
+Crawlers index what's in the HTML. Content fetched in a `useEffect` is at best indexed late. Keep primary content in Server Components.
+
+My posts use `generateStaticParams` with `dynamicParams = false`, so every post is prerendered and unknown slugs return 404. With Cache Components, keep the main content in `'use cache'` so it lands in the static shell, and stream only personalized parts. More in [my Cache Components guide](/blog/nextjs-16-4-cache-components-guide).
+
+Quick check: `curl -s https://your-site.com/page | grep "a sentence from the page"`. If it's missing, crawlers must render JavaScript to see it.
+
+## 8. Status codes: 404s and redirects
+
+**Not found.** Per the [`not-found` docs](https://nextjs.org/docs/app/api-reference/file-conventions/not-found), `notFound()` returns a `404` if it runs before streaming starts. After that, the status stays `200` and Next.js injects `<meta name="robots" content="noindex">`: a soft 404. Check for missing data at the top of the page, before a `Suspense` boundary or `loading.tsx` flushes.
+
+**Redirects.** `redirect()` sends a 307, `permanentRedirect()` a 308. In `next.config.ts`, `permanent: true` is 308 and `false` is 307. Google's [redirects guide](https://developers.google.com/search/docs/crawling-indexing/301-redirects) treats 308 as permanent, like 301, so you don't need 301s. If an old client does, use `statusCode` instead of `permanent`.
+
+```ts
+// next.config.ts
+import type { NextConfig } from "next";
+
+const nextConfig: NextConfig = {
+  async redirects() {
+    return [{ source: "/posts/:slug", destination: "/blog/:slug", permanent: true }];
+  },
+};
+
+export default nextConfig;
+```
+
+For a renamed slug you only know about at request time, redirect from the page:
+
+```tsx
+import { notFound, permanentRedirect } from "next/navigation";
+import { findRenamedSlug, getPost } from "@/lib/blog";
+
+export default async function Page({ params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const post = await getPost(slug);
+  if (!post) {
+    const newSlug = await findRenamedSlug(slug);
+    if (newSlug) permanentRedirect(`/blog/${newSlug}`);
+    notFound();
+  }
+  return <article>{post.title}</article>;
+}
+```
+
+Both throw, so call them outside any `try` block.
+
+## 9. One URL per page
+
+Every page should have exactly one URL that returns `200`.
+
+- **Trailing slashes.** By default Next.js redirects `/about/` to `/about`; `trailingSlash: true` flips it. Keep canonicals and sitemap in the same form. On my site, `/blog/some-post/` returns a 308 to the slash-less URL.
+- **Domains.** Redirect `www` to the bare domain (or the reverse) and HTTP to HTTPS, which Vercel handles in domain settings. My site returns a 308 from `http://` to `https://`.
+- **Previews.** The [Vercel docs](https://vercel.com/docs/deployments/environments) say Vercel adds `X-Robots-Tag: noindex` to preview deployments and to production deployments opened via their unique URL, but **not** to a preview served from a custom branch domain like `staging.example.com`. Protect those or add the header yourself, and check with `curl -I`.
+
+## 10. Core Web Vitals, briefly
+
+- `next/image` with an accurate `sizes`, and `preload` on the LCP image (`priority` is deprecated in Next.js 16).
+- `next/font` to self-host fonts and avoid layout shift.
+- For INP, ship less client JavaScript: keep `'use client'` at the leaves.
+
+I wrote up how I took this site [from a Lighthouse score of 51 to 100](/blog/nextjs-lighthouse-score-51-to-100).
+
+## What I found on my own site
+
+Running this against my live HTML turned up four gaps:
+
+- **Posts have no `og:url` or `og:site_name`.** Each post's own `openGraph` replaces the layout's. The shared object from section 2 fixes it.
+- **The root canonical leaks.** My root layout sets `alternates: { canonical: "/" }`, so a missing URL returns a 404 with `noindex` and a canonical pointing to the homepage. `/blog` also inherits the homepage `og:url`.
+- **JSON-LD uses plain `JSON.stringify`.** The content is mine, so the risk is low, but it's a one-line fix.
+- **Only posts have `lastModified` in the sitemap.**
+
+None of these broke the build. That's why you check the output, not just the code.
+
+## The checklist
+
+- `metadataBase` set in the root layout
+- Title template with a `default` in the root layout
+- Unique `title` and `description` on every indexable page
+- `alternates.canonical` set per page, not inherited from the root layout
+- Shared Open Graph fields spread into every page-level `openGraph`
+- `robots: { index: false }` on pages that shouldn't rank
+- Metadata in `<head>` for HTML-only bots (check with `curl`)
+- `app/robots.ts` blocks admin and API routes and links the sitemap
+- `app/sitemap.ts` lists only canonical, indexable URLs with real `lastModified` dates
+- `generateSitemaps` once you pass 50,000 URLs
+- `opengraph-image.tsx` or explicit images at 1200×630
+- JSON-LD with `<` escaped, validated in the Rich Results Test
+- Primary content present in the server HTML
+- `notFound()` called before streaming starts, so missing pages return a real 404
+- Permanent moves use 308 (`permanent: true` or `permanentRedirect()`)
+- One trailing-slash style, one domain, HTTPS only
+- Preview and staging domains not indexable
+- `next/image` with `sizes`, `preload` on the LCP image, `next/font`
+
+## FAQ
+
+### Is streaming metadata bad for SEO?
+
+Not according to the docs. Next.js says it verified that bots which run JavaScript, like Googlebot, read the streamed tags correctly. Bots that only read HTML are detected by User-Agent, and for them Next.js puts metadata in `<head>`. If you depend on a crawler that isn't in the default list, add it with `htmlLimitedBots`.
+
+### Why does my page lose its Open Graph image or site name?
+
+Metadata is shallowly merged. Setting `openGraph` in a page replaces the entire `openGraph` object from the layout. Put shared fields in one object and spread it into every page's `openGraph`.
+
+### Should I use 301 or 308 redirects in Next.js?
+
+Use 308, which is what `permanent: true` and `permanentRedirect()` send. Google treats 301 and 308 the same way, as permanent redirects that pass the canonical signal. Next.js uses 307 and 308 because they keep the request method.
+
+### Does notFound() always return a 404 status?
+
+Only if it runs before the response starts streaming. After that, the status is already `200`, so Next.js adds a `noindex` meta tag instead. Check for missing data at the top of the page, outside any `Suspense` boundary.
+
+### Will Google index my Vercel preview deployments?
+
+Not by default. Vercel sends `X-Robots-Tag: noindex` on preview URLs. The exception is a preview served from a custom branch domain, like `staging.example.com`, which you need to protect or noindex yourself.

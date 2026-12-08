@@ -1,0 +1,181 @@
+---
+title: 'AEO for Developers: How to Get Your Site Cited by ChatGPT, Perplexity and Google AI Overviews'
+summary: >-
+  AEO is mostly SEO with a few technical extras. Which AI crawlers to allow, why server-rendered HTML matters, what schema and llms.txt really do, and how to structure pages that get quoted.
+publishedAt: 2026-12-08
+draft: false
+tags:
+  - SEO
+  - AEO
+  - AI Search
+  - Web Development
+cover: /blog/aeo-answer-engine-optimization-developers/cover.jpg
+---
+More people now ask ChatGPT, Perplexity or Google's AI Mode a question instead of scanning ten blue links. The answer comes back with a few cited sources. **Answer engine optimization (AEO)** is the work of making your pages one of those sources.
+
+There's a lot of noise around it: special files, "AI schema", rewriting everything into tiny chunks. Most of it isn't backed by the companies that run these systems. This guide sticks to what their documentation actually says, plus one hands-on check you can run with `curl`. It's best practice, not a guarantee: nobody can promise a citation.
+
+![How an answer engine picks a source: a crawler fetches your server-rendered HTML, the page is indexed, a user asks a question, the engine retrieves matching pages, and the answer cites the clearest source](/blog/aeo-answer-engine-optimization-developers/aeo-pipeline.jpg)
+
+## What is AEO, and is it different from SEO?
+
+**Short answer: AEO is SEO, with a few extra technical checks for non-Google crawlers.**
+
+Google says so directly. Its [guide to optimizing for generative AI features](https://developers.google.com/search/docs/fundamentals/ai-optimization-guide) states that "optimizing for generative AI search is optimizing for the search experience, and thus still SEO." The same page says Google's AI features "are rooted in our core Search ranking and quality systems."
+
+The eligibility rule is simple. To appear as a supporting link in AI Overviews or AI Mode, "a page must be indexed and eligible to be shown in Google Search with a snippet." There's no separate AI index to get into. (Google merged its older "AI features and your website" page into that guide on December 2, 2026, per the [Search Central changelog](https://developers.google.com/search/updates).)
+
+ChatGPT, Perplexity and Claude run their own crawlers, though. That's where the developer work starts.
+
+## Which AI crawlers should you allow?
+
+Each company splits its bots by job: **search** (finding pages to cite), **user-triggered fetches** (opening a page because someone asked), and **training** (collecting data for future models). You can allow search and block training.
+
+| Company | Search / citations | User-triggered fetch | Training |
+|---|---|---|---|
+| Google | `Googlebot` | (n/a) | `Google-Extended` (token only) |
+| OpenAI | `OAI-SearchBot` | `ChatGPT-User` | `GPTBot` |
+| Perplexity | `PerplexityBot` | `Perplexity-User` | (none listed) |
+| Anthropic | `Claude-SearchBot` | `Claude-User` | `ClaudeBot` |
+| Microsoft | `bingbot` | (n/a) | AI training preference (from 2027) |
+
+Details worth knowing, straight from each vendor's docs:
+
+- **Google-Extended does not control AI Overviews.** Google's [Google-Extended page](https://developers.google.com/crawling/docs/google-extended) says it "doesn't impact a site's inclusion in Google Search" and isn't a ranking signal. It covers training and grounding in Google's AI products "aside from Search." To opt out of AI Overviews and AI Mode specifically, Google points to the [Search generative AI control](https://support.google.com/webmasters/answer/16908024) in Search Console (rolled out worldwide as of August 31, 2026), or the `nosnippet` rule, which the [robots meta tag docs](https://developers.google.com/search/docs/crawling-indexing/robots-meta-tag) say also blocks use "as a direct input for AI Overviews and AI Mode."
+- **OpenAI:** [its bots page](https://developers.openai.com/api/docs/bots) says "Sites that are opted out of OAI-SearchBot will not be shown in ChatGPT search answers." Disallowing `GPTBot` means content "should not be used in training." For `ChatGPT-User`, "robots.txt rules may not apply" because a user started the request. Robots changes can take about 24 hours to apply to search.
+- **Perplexity:** [its docs](https://docs.perplexity.ai/guides/bots) say `PerplexityBot` is "not used to crawl content for AI foundation models," and that `Perplexity-User` "generally ignores robots.txt rules" since a user asked for the page.
+- **Anthropic:** its [support article](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler) says its bots honor robots.txt. Blocking `Claude-SearchBot` stops indexing for search; blocking `ClaudeBot` signals your future content should be excluded from training.
+- **Microsoft:** Copilot answers draw on Bing's index. Microsoft [announced on October 30, 2026](https://blogs.bing.com/search/2026/10/your-content-your-choice-clearer-preferences-for-training-and-grounding/) separate page-level AI training and AI grounding preferences, honored from February 1, 2027, replacing the old `NOARCHIVE`/`NOCACHE` behavior.
+
+## A robots.txt that allows answer engines but not training
+
+Here's a starting point. It keeps every search and citation bot, and blocks the training crawlers. Drop the training block if you're happy to be used for training.
+
+```text
+# Search and answer engines: allowed
+User-agent: Googlebot
+User-agent: Bingbot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: PerplexityBot
+User-agent: Perplexity-User
+User-agent: Claude-SearchBot
+User-agent: Claude-User
+Allow: /
+
+# Model training: blocked (optional)
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+Disallow: /
+
+User-agent: *
+Allow: /
+
+Sitemap: https://example.com/sitemap.xml
+```
+
+Two warnings. First, a crawler follows only the most specific group that names it, so if you add a `Disallow` for private paths under `*`, repeat it in the named groups too. Second, robots.txt is a request, not a lock: anything private needs authentication.
+
+In Next.js you generate this from `app/robots.ts`. My site's version is minimal: one rule for `*` that allows everything except the Keystatic admin routes, plus a sitemap link. That already lets every answer engine in.
+
+## Does JavaScript rendering matter for AI crawlers?
+
+**Yes. Put your content in the server-rendered HTML.**
+
+Google says it "is able to process content within JavaScript as long as it isn't blocked." The other crawlers are a different story. In [Vercel's analysis of AI crawler traffic](https://vercel.com/blog/the-rise-of-the-ai-crawler) (December 17, 2024), "none of the major AI crawlers currently render JavaScript," including GPTBot, OAI-SearchBot, ChatGPT-User, ClaudeBot and PerplexityBot.
+
+You can see what a non-JS crawler gets with `curl`. I built a tiny client-rendered page in a scratch folder, where JavaScript injects "The Pro plan costs $12 per month." Fetching it with a bot user agent returns only the shell:
+
+```bash
+$ curl -s -A "PerplexityBot/1.0" http://127.0.0.1:8765/
+<!doctype html>
+<html><head><title>Pricing</title></head>
+<body><div id="root"></div><script src="/app.js"></script></body></html>
+```
+
+No price. A crawler that doesn't run `app.js` has nothing to quote. Now my own blog, which is statically generated by Next.js:
+
+```bash
+$ curl -s -A "Mozilla/5.0 (compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot)" \
+    https://harshshukla-dev.vercel.app/blog/agents-md-guide | grep -o '<h2[^>]*>[^<]*' | head -3
+<h2 id="what-agentsmd-is">What AGENTS.md is
+<h2 id="why-it-matters">Why it matters
+<h2 id="what-to-put-in-it">What to put in it
+```
+
+The headings, text and JSON-LD are all in the first response. With the App Router, Server Components give you this by default. The risk is content that only appears after a client-side `fetch` in a `useEffect`, or behind a tab that loads on click. Run this check on your key pages.
+
+## How should you structure content so it gets quoted?
+
+These are good-practice patterns, not documented ranking factors. Google's own guide says "You don't need to write in a specific way just for generative AI search." They work because they make a page easy for both people and retrieval systems to understand:
+
+- **Answer first.** Put a one or two sentence direct answer right under the heading, then the detail.
+- **Use question headings** that match how people ask: "How do I…", "What is…", "Does X…".
+- **Define terms** the first time you use them, in plain words.
+- **Use tables** for comparisons, specs and prices. They're easy to lift accurately.
+- **Show dates.** A visible published date, and a "last updated" date when you revise.
+- **Say who wrote it.** A real author name and a link to who they are.
+- **Cite your sources**, especially for numbers.
+- **Add something original.** Google warns: "Don't just recycle what others on the internet have already said."
+
+And skip the tricks. Google's guide lists "chunking" content, rewriting pages just for AI, and chasing inauthentic "mentions" as things you can ignore.
+
+## What does structured data do for AI answers in 2026?
+
+**It helps machines understand a page. It is not a citation switch.**
+
+Google's guide is blunt: "Structured data isn't required for generative AI search, and there's no special schema.org markup you need to add." It still recommends structured data for regular rich results.
+
+Two rich results people still chase are gone. Google limited FAQ rich results to authoritative government and health sites in [August 2023](https://developers.google.com/search/blog/2023/08/howto-faq-changes), then the [changelog](https://developers.google.com/search/updates) shows they stopped appearing on May 7, 2026, with documentation removed on June 15, 2026. HowTo rich results were fully deprecated in September 2023.
+
+My blog post template emits a `BlogPosting` JSON-LD block with `headline`, `description`, `datePublished`, an `author` (a `Person` with a name and URL) and the post `url`. That's an honest baseline. Improvements I'd consider: adding `dateModified` and `image`, and making the sitemap's `lastModified` track real edits instead of the publish date it uses today.
+
+```tsx
+const structuredData = {
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  headline: post.title,
+  description: post.summary,
+  datePublished: post.publishedAt,
+  dateModified: post.updatedAt ?? post.publishedAt, // suggested addition
+  author: { "@type": "Person", name: profile.name, url: SITE_URL },
+  url: `${SITE_URL}/blog/${post.slug}`,
+};
+```
+
+Keep the markup consistent with what's visible on the page.
+
+## Should you add an llms.txt file?
+
+**Low cost, low proven value. Don't expect it to change citations.**
+
+[llms.txt](https://llmstxt.org/) is a proposal by Jeremy Howard (September 2024) for a Markdown file at `/llms.txt` that "help[s] agents use a website": a title, a short summary and lists of links.
+
+Google's position is clear. Its AI optimization guide says Google Search ignores these files, and adding one "will neither harm nor help your site's visibility or rankings in Google Search." The OpenAI, Perplexity and Anthropic crawler docs I read for this post don't mention llms.txt at all. If you run a documentation site that developers point coding agents at, it can still be handy. For getting cited, spend the time on crawlability and content.
+
+## How do you know if it's working?
+
+For Google, on December 1, 2026, Search Console [added clicks and average CTR](https://developers.google.com/search/blog/2026/12/search-generative-ai-insights) to its generative AI performance reports, which cover AI Overviews and AI Mode. Before that, those reports showed impressions only. Measuring AI referrals and bot traffic across tools is a topic of its own: see [how to measure traffic from AI search](/blog/measure-ai-search-traffic-chatgpt-perplexity-ai-overviews). For the Next.js side of crawlability, see my [technical SEO checklist for Next.js 16](/blog/nextjs-16-seo-checklist).
+
+## FAQ
+
+### Is AEO the same as GEO?
+
+Mostly, yes. AEO (answer engine optimization) and GEO (generative engine optimization) are two names for getting content used and cited in AI answers. Google calls both "still SEO."
+
+### Will blocking GPTBot remove my site from ChatGPT search?
+
+No. OpenAI documents `GPTBot` (training) and `OAI-SearchBot` (search) separately. Only blocking `OAI-SearchBot` keeps you out of ChatGPT search answers.
+
+### Does blocking Google-Extended remove my site from AI Overviews?
+
+No. Google says Google-Extended doesn't affect inclusion in Google Search. To opt out of AI Overviews and AI Mode, use the Search generative AI control in Search Console, or `nosnippet`.
+
+### Do I need FAQ schema to get cited?
+
+No. Google says no special schema is needed for its AI features, and FAQ rich results stopped showing in May 2026. Visible question-and-answer content is what's useful.
+
+### Do AI crawlers run JavaScript?
+
+Google's does. According to Vercel's 2024 analysis, GPTBot, ClaudeBot and PerplexityBot don't. Server-render anything you want quoted.
