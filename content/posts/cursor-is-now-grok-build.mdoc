@@ -1,0 +1,106 @@
+---
+title: 'Cursor Is Now Grok Build: What Changes for Developers and Teams'
+summary: >-
+  SpaceX renamed Cursor to Grok Build. What actually changed, what didn't, a checklist of what a team should update, the model and data questions to ask, and an honest take on staying or looking around.
+publishedAt: 2026-12-08
+draft: false
+tags:
+  - AI
+  - AI Agents
+  - Developer Tools
+  - Grok Build
+cover: /blog/cursor-is-now-grok-build/cover.jpg
+---
+On November 30, SpaceX [announced that Cursor is now Grok Build](https://grok.com/news/cursor-is-now-grok-build). The Cursor desktop app becomes the Grok Build desktop app. The Grok Build terminal app (a TUI, meaning a text interface that runs in your terminal) becomes its companion, and it now runs Cursor's agent harness and third-party models. The harness is the layer around the model that plans, calls tools and edits files. SpaceX completed its acquisition of Cursor in August, and the teams have since merged their product and model work.
+
+A rename sounds cosmetic, but it touches real things: the bot name your team tags in Slack, the commands in your CI scripts, the rules files your agents read, and the plan you pay for. I read the announcement, [the Cursor forum post](https://forum.cursor.com/t/cursor-is-now-grok-build/179623), the [Grok Build changelog](https://grok.com/product/build/changelog) and the current docs. Here's what changed, what didn't, and what I'd check this week.
+
+![The rename at a glance: the Cursor desktop app becomes the Grok Build desktop app, the Grok Build terminal app now runs Cursor's agent harness, both read AGENTS.md, and teams tag @Build instead of @Cursor in Slack, GitHub, Linear and Jira](/blog/cursor-is-now-grok-build/rename-map.jpg)
+
+## What changed
+
+**The mention handle.** [Starting December 7](https://grok.com/news/cursor-is-now-grok-build), you tag `@Build` instead of `@Cursor` in Slack, GitHub, Linear, Jira and other apps. The [Bugbot docs](https://docs.grok.com/build/agents-window/bugbot) say that on GitHub, "`@cursor` becomes `@build` on Dec 7," and that you don't need to reinstall or reauthorize the app.
+
+**The Agents Window.** The desktop Agents Window was rewritten. SpaceX says it loads faster, uses less memory and is "3x more responsive," and that it no longer runs on the IDE's VS Code internals. Those are the company's own numbers. It's in open beta now, with a broader rollout "in the coming weeks."
+
+**The terminal app.** [Grok Build 2.0](https://grok.com/product/build/changelog), released November 30, merges the Grok Build terminal with Cursor's agent harness. It adds third-party models, workflows, agent-to-agent messaging and Remote Control, which lets you steer a local session from the mobile app. The terminal also has `/import-claude` to bring over Claude Code settings, plus `/resume-claude` and `/resume-codex` to continue old sessions.
+
+**The docs.** When I checked, old `cursor.com/docs` links (for example [the Bugbot page](https://cursor.com/docs/bugbot)) redirect to `docs.grok.com`. Bookmarks still work, but they land on new URLs.
+
+## What didn't change
+
+The announcement says "the core app experience is unchanged": the IDE, agent sessions and third-party models work as before. A few specifics matter more for teams:
+
+- **Scripts that call `agent`.** Per the announcement, command-line and API automations that call `agent` "keep working as written."
+- **`cursor-agent`.** The changelog gives an upgrade path from the legacy Cursor CLI (`cursor-agent update --channel grok`) and says settings, MCP servers, skills, hooks and sessions carry over. In 2.0.9, the installer creates a `cursor-agent` command "when that name is free."
+- **Legacy plans.** The [models and pricing docs](https://docs.grok.com/build/agents-window/models-and-pricing) say existing plans (Hobby, Pro, Pro+, Ultra, Teams and others) "keep working as they are."
+- **Bugbot internals.** The GitHub check is still named `Cursor Bugbot`. Manual reviews still use `cursor review` or `bugbot run`, and Bugbot still reads `.cursor/BUGBOT.md`.
+- **Forum history.** The forum post says categories and names may change, but posts and history stay.
+
+## Rules files: the part to check carefully
+
+This is where I found the most nuance, and the sources don't fully agree.
+
+The [Agents Window rules docs](https://docs.grok.com/build/agents-window/rules) say desktop project rules live in `.cursor/rules` and "must use the `.mdc` extension." A plain `.md` file there is ignored. `AGENTS.md` works in the project root and subfolders.
+
+The [terminal rules docs](https://docs.grok.com/build/features/project-rules) describe a different setup. The terminal reads `AGENTS.md`, `CLAUDE.md` and a few variants, plus every `*.md` file in `.grok/rules/`. It reads `.cursor/rules/` "for compatibility," but only plain `.md` files, and the page says it "does not load `.mdc` files at all." Frontmatter like `globs` or `alwaysApply` is stripped.
+
+But the [December 5 changelog entry for 2.0.13](https://grok.com/product/build/changelog) says `.cursor/rules/*.mdc` files now load by their frontmatter, and that `/context` lists the `AGENTS.md` and rules files a session loaded. So the terminal docs may simply be behind the release.
+
+None of the pages I read mention the legacy `.cursorrules` file, so I wouldn't rely on it.
+
+The practical answer is the one the docs themselves give: **put shared rules in `AGENTS.md`**, which both the desktop app and the terminal read. Then open a terminal session, run `/context`, and confirm what actually loaded. Don't assume.
+
+## A checklist for your team
+
+Here's what I'd update, roughly in order of how much it can break:
+
+1. **Integrations and mentions.** Search your team's Slack templates, GitHub PR templates, Linear and Jira automations, and saved replies for `@Cursor`. Switch them to `@Build`.
+2. **CI scripts.** List every script that calls `agent` or `cursor-agent`. They should keep working, but pin and test the version you upgrade to. If you upgrade a runner to 2.0, check whether `cursor-agent` still exists on that machine.
+3. **Status checks.** If branch protection requires the `Cursor Bugbot` check, leave it alone. The docs say that name hasn't changed.
+4. **Rules files.** Move shared guidance into `AGENTS.md`. Keep `.mdc` files for desktop-only, file-scoped rules. Verify with `/context`.
+5. **Onboarding docs.** Update install steps, screenshots and product names. New hires will search for "Grok Build," not "Cursor."
+6. **Bookmarks and internal wiki links.** Old docs links redirect for now. Update them anyway, so a future redirect change doesn't break your wiki.
+7. **Procurement and plans.** Find out whether your team is on a legacy plan or a new one, because the features differ (more below).
+
+## Model and data questions to ask
+
+The rename also changes how the product is sold. The [pricing docs](https://docs.grok.com/build/agents-window/models-and-pricing) say Grok Build is now "sold as part of The X Subscription, one subscription for Grok, Grok Build, and X." On the new tiers, Plus excludes Bugbot, and Premium is where "code review with Bugbot" starts. Third-party models are billed at API list price on Premium and above.
+
+Before your next renewal, I'd ask:
+
+- **Which models can we use, on which plan?** The changelog says `/model` includes Anthropic, Google and OpenAI models "depending on your plan." The New Stack's [headline](https://thenewstack.io/spacex-cursor-grok-build/) notes that "where OpenAI fits remains unclear." If your team relies on one provider, confirm it in writing.
+- **Who hosts the model?** The docs say models "are hosted by the model provider, a trusted partner, or Grok Build." Ask which one applies to the models you use.
+- **Is privacy mode enforced for the whole team?** Teams plans list "team-wide privacy mode enforcement" and custom data retention. Check that it's on, not just available.
+- **Where is data stored?** Regional data residency is an opt-in with "a 10% uplift on Model pricing for eligible Models."
+- **Has anything changed in the terms since the acquisition?** I couldn't find a dedicated privacy page for the rename. Ask your account contact or legal team to compare the current terms with the ones you signed.
+
+## Should you stay or look around?
+
+My honest take: a rename alone is not a reason to switch tools. The parts your team depends on day to day, the IDE, agent sessions, your scripts and your rules, are documented as still working. The terminal app actually got more capable, and the Agents Window rewrite targets a real complaint about speed with many agents open.
+
+But an ownership change is a fair moment to re-check your assumptions. Plans are being repackaged, model access now depends on your tier, and the docs are still catching up with the releases. If your company has strict rules about data, vendors or model providers, it's reasonable to run a short evaluation against an alternative such as Claude Code, Codex or GitHub Copilot. Use your own repositories and your own tasks, not benchmarks.
+
+Whatever you decide, keeping your guidance in `AGENTS.md` makes it cheaper. Several agents read it, so your rules move with you.
+
+## FAQ
+
+### Do I need to reinstall the GitHub app?
+
+No. The [Bugbot docs](https://docs.grok.com/build/agents-window/bugbot) say `@cursor` becomes `@build` on GitHub from December 7, and "you don't need to reinstall or reauthorize the app."
+
+### Will my CI scripts that call `agent` break?
+
+The [announcement](https://grok.com/news/cursor-is-now-grok-build) says command-line and API automations that call `agent` keep working as written. Still, test them after you upgrade a runner to Grok Build 2.0.
+
+### Does `.cursor/rules` still work?
+
+Yes in the desktop app, where `.mdc` files are the supported format. In the terminal, the docs and the December 5 changelog disagree on `.mdc` support. Put shared rules in `AGENTS.md` and check with `/context`.
+
+### Did my price change?
+
+If you're on a legacy plan, the pricing docs say it keeps working as it is. New plans are sold through The X Subscription, and features like Bugbot and third-party models depend on the tier.
+
+### Is the new Agents Window ready for everyone?
+
+It's in open beta, with a broader rollout planned "in the coming weeks." If your team depends on it daily, try it on a few machines before you move everyone.
