@@ -1,0 +1,273 @@
+---
+title: 'Chrome''s frame-sizing: Iframes That Fit Their Content Without postMessage'
+summary: >-
+  Chrome 154's frame-sizing lets an iframe take its height from the page inside it. How the two-sided opt-in works, what requestResize() does, and a fallback pattern for Firefox and Safari, tested in Chrome 158.
+publishedAt: 2026-12-08
+draft: false
+tags:
+  - CSS
+  - Web Platform
+  - Chrome
+  - Frontend
+cover: /blog/chrome-frame-sizing-responsive-iframes/cover.jpg
+---
+If you've ever embedded a comment widget, a form or a social post in an iframe, you know the problem. An iframe doesn't grow to fit what's inside it. It sits at its default size (150px tall) or whatever height you hard-code, and the rest scrolls inside a little box. The usual fix is a script on both sides that measures the content and sends the height over with `postMessage()`.
+
+Chrome 154 shipped a built-in fix in September: the [`frame-sizing`](https://developer.chrome.com/blog/responsive-iframes) CSS property. [InfoQ wrote it up](https://www.infoq.com/news/2026/12/chrome-154-iframe/) this week, so I read the Chrome post, MDN and the spec, then built a small test with two local servers on different origins. I tested this in Chrome 158. Below is how it works, the numbers I measured, and a pattern you can ship today without breaking Firefox and Safari.
+
+![How responsive iframe sizing works: the parent page sets frame-sizing on the iframe, the embedded page opts in with a responsive-embedded-sizing meta tag listing allowed origins, the browser reports the content height on load, and the embedded page calls requestResize() after later changes](/blog/chrome-frame-sizing-responsive-iframes/frame-sizing-flow.jpg)
+
+## The old way: measure and postMessage
+
+Here is the pattern most of us have written at least once. The embedded page watches its own size and posts it to the parent:
+
+```js
+// Inside the iframe
+new ResizeObserver(() => {
+  parent.postMessage(
+    { type: 'embed:height', height: document.documentElement.scrollHeight },
+    'https://publisher.example'
+  );
+}).observe(document.body);
+```
+
+The parent listens, checks the sender, and sets the height:
+
+```js
+// On the parent page
+window.addEventListener('message', (event) => {
+  if (event.origin !== 'https://widget.example') return;
+  if (event.data?.type === 'embed:height') {
+    document.querySelector('#widget').style.height = `${event.data.height}px`;
+  }
+});
+```
+
+It works, but both sides need custom JavaScript, the message format is something you invent, and every embed provider does it a little differently.
+
+## The new way: a two-sided opt-in
+
+Responsive sizing only kicks in when both pages agree to it. This matters because an iframe's content size can leak information about a cross-origin page, so the embedded page has to choose to share it.
+
+On the parent page, set `frame-sizing` on the iframe:
+
+```css
+.embed {
+  width: 100%;
+  border: 0;
+  frame-sizing: content-height;
+}
+```
+
+In the embedded page, add a meta tag to the `<head>`:
+
+```html
+<!doctype html>
+<html>
+  <head>
+    <meta name="responsive-embedded-sizing" content="allow-origins=*">
+  </head>
+  <body>
+    ...
+  </body>
+</html>
+```
+
+That's it. In my test, a cross-origin iframe whose content was 500px tall rendered at exactly 500px. With the meta tag removed, it stayed at 150px, the normal iframe default.
+
+The meta tag has to be in the HTML when the page is parsed. The [spec](https://drafts.csswg.org/css-sizing-4/#responsive-iframes) decides opt-in once, during parsing: if the parser reaches the `<body>` before it sees the meta tag, the answer is "no" for the life of that document. I confirmed both cases. A meta tag placed inside `<body>` gave 150px, and a meta tag added later with JavaScript gave 150px too.
+
+One thing differs from the docs. The spec's own example uses a bare `<meta name="responsive-embedded-sizing">` with no `content`. In Chrome 158 that did nothing for me: the iframe stayed at 150px, and `requestResize()` threw. Always include `allow-origins`.
+
+## The accepted values
+
+Per [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/frame-sizing) and the spec, `frame-sizing` takes five keywords:
+
+| Value | What it does |
+| --- | --- |
+| `auto` | Default. The iframe ignores its content size. |
+| `content-height` | Height comes from the embedded document's layout height. |
+| `content-width` | Width comes from the embedded document's layout width. |
+| `content-block-size` | Size in the block direction (height in normal horizontal text). |
+| `content-inline-size` | Size in the inline direction (width in normal horizontal text). |
+
+The logical values (`block` and `inline`) follow the writing mode of the iframe element, not of the page inside it. For most English-language sites, `content-height` and `content-block-size` behave the same. In my test both gave 500px.
+
+`CSS.supports('frame-sizing', 'content-height')` returned `true` in Chrome 158, and so did the other four keywords. A made-up value like `fit-content` returned `false`.
+
+## Normal CSS still wins
+
+`frame-sizing` sets the iframe's intrinsic size, meaning the size it would have if nothing else said otherwise. Your other CSS still applies on top:
+
+- With `max-height: 400px`, the iframe stopped at 400px even though the content was 500px.
+- With `height: 300px` in CSS, the iframe stayed at 300px.
+- With the HTML attribute `height="300"`, it also stayed at 300px.
+
+The last two catch people out. If your old code sets a fixed height, you need to reset it to `height: auto` where `frame-sizing` is supported. More on that below.
+
+## Content that changes later: requestResize()
+
+The browser doesn't watch the embedded page forever. According to [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Window/requestResize), the size is reported once at `DOMContentLoaded` and again at `load`. After that, the embedded page has to ask:
+
+```js
+async function loadMoreComments() {
+  const items = await fetchMoreItems();
+  renderItems(items);
+  window.requestResize();
+}
+```
+
+It takes no arguments and returns nothing. Here is what I measured, starting from a 500px iframe:
+
+- Added 300px of content, no `requestResize()`: still 500px. The extra content scrolled inside the frame.
+- Added 200px more, then called `requestResize()`: 1000px, the full height.
+- Shrank the content to 200px: still 500px until I called `requestResize()`, then 200px.
+- Changed the content and called `requestResize()` in the same function: updated right away. You don't need to wait for a frame first.
+
+Chrome's post recommends calling it after you've finished changing the DOM. The spec also freezes the embedded page's viewport size after the first layout. That stops a loop where the iframe grows, the content reflows to fit, and the iframe grows again.
+
+`requestResize()` throws a `NotAllowedError` when the page isn't opted in. I saw it throw with no meta tag, with a bare meta tag, and when the page was opened directly in a tab instead of an iframe. If the parent simply doesn't set `frame-sizing`, the call doesn't throw, but nothing resizes. So guard it:
+
+```js
+function reportSize() {
+  if (!('requestResize' in window)) return;
+  try {
+    window.requestResize();
+  } catch {
+    // Not opted in, or not inside an iframe. Nothing to do.
+  }
+}
+```
+
+## Cross-origin and allow-origins
+
+`allow-origins` limits which embedding pages get the size. Use `*` for any page, or list origins separated by spaces:
+
+```html
+<meta
+  name="responsive-embedded-sizing"
+  content="allow-origins=https://publisher1.example https://publisher2.example">
+```
+
+My test results lined up with the [Chrome post](https://developer.chrome.com/blog/responsive-iframes):
+
+- Parent's origin listed (alone, or as the second of two origins): 500px.
+- Only a different origin listed: 150px, and `requestResize()` threw `NotAllowedError`.
+- Same-origin iframe: no special treatment. It still needed the meta tag. With the parent's origin left out of `allow-origins`, it also stayed at 150px.
+
+For a third-party widget, list the publishers that actually embed you instead of using `*`. The [explainer](https://github.com/w3c/csswg-drafts/blob/main/css-sizing-4/responsive-iframes-explainer.md) points out the risk: a malicious page could embed yours and read its size to learn something about it. Pair `allow-origins` with the CSP `frame-ancestors` directive, which controls who can embed you at all.
+
+One more cost. The embedded page loads after the host page, so the iframe can jump from 150px to its real height and push content down. Chrome's post warns this can hurt Core Web Vitals, especially above the fold. Reserve space with `min-height` if the embed sits near the top.
+
+## Progressive enhancement with @supports
+
+Firefox and Safari don't support this yet, so keep your fallback. Chrome's suggested pattern:
+
+```css
+.widget {
+  width: 100%;
+  border: 0;
+  height: 500px; /* fallback */
+}
+
+@supports (frame-sizing: content-height) {
+  .widget {
+    height: auto;
+    frame-sizing: content-height;
+  }
+}
+```
+
+In Chrome 158, with a 500px embed, the iframe rendered at 500px whether the fallback height was 500px or 240px, so supporting browsers correctly ignore the fallback. One trap: if the embed is missing the meta tag, supporting browsers drop to 150px, not to your 500px fallback, because `height: auto` has replaced it. I measured exactly that.
+
+On the embedded side, use `requestResize()` when it exists and fall back to `postMessage` when it doesn't:
+
+```js
+if ('requestResize' in window) {
+  // Call reportSize() after your own DOM updates
+} else {
+  new ResizeObserver(() => {
+    parent.postMessage(
+      { type: 'embed:height', height: document.documentElement.scrollHeight },
+      'https://publisher.example'
+    );
+  }).observe(document.body);
+}
+```
+
+## A React or Next.js embed component
+
+Here is a small client component that uses the CSS above and only wires up the `postMessage` listener when the browser lacks `frame-sizing`:
+
+```tsx
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+
+type Props = { src: string; title: string };
+
+export function AutoHeightEmbed({ src, title }: Props) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [height, setHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (CSS.supports('frame-sizing', 'content-height')) return;
+
+    const origin = new URL(src).origin; // src must be an absolute URL
+    function onMessage(event: MessageEvent) {
+      if (event.origin !== origin) return;
+      if (event.source !== ref.current?.contentWindow) return;
+      if (event.data?.type === 'embed:height' && typeof event.data.height === 'number') {
+        setHeight(event.data.height);
+      }
+    }
+
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [src]);
+
+  return (
+    <iframe
+      ref={ref}
+      src={src}
+      title={title}
+      className="widget"
+      style={height ? { height } : undefined}
+    />
+  );
+}
+```
+
+Two details matter. Don't pass a `height` prop to the iframe, because the attribute overrides `frame-sizing`, as I measured. And keep `frame-sizing` in the stylesheet rather than the `style` prop, so it stays inside the `@supports` block next to the fallback height.
+
+## Browser support
+
+As of today:
+
+- **Chrome and Edge 154+:** supported ([Chrome post](https://developer.chrome.com/blog/responsive-iframes), [MDN](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/frame-sizing)).
+- **Firefox:** not supported. Tracked in Bug 2035008, per [Bramus](https://www.bram.us/2026/09/23/responsive-iframes/). Mozilla's [standards position](https://github.com/mozilla/standards-positions/issues/1394) is still open with no position.
+- **Safari:** not supported. Tracked in WebKit Bug 314713. WebKit's [standards position](https://github.com/WebKit/standards-positions/issues/653) is also open with no position.
+
+MDN marks the feature as experimental and not Baseline.
+
+## FAQ
+
+### What happens if the embedded page doesn't add the meta tag?
+
+The iframe keeps its default size. In Chrome 158 I measured 150px tall, with the content scrolling inside. `requestResize()` throws a `NotAllowedError` in that page.
+
+### Can I add the meta tag with JavaScript after the page loads?
+
+No. The opt-in is decided while the HTML is parsed, before the `<body>` opens. When I added the tag with JavaScript, the iframe stayed at 150px and `requestResize()` still threw.
+
+### Does the iframe resize automatically when its content changes?
+
+Only at `DOMContentLoaded` and `load`. After that, the embedded page must call `window.requestResize()`. Without it, my test iframe stayed at 500px after the content grew, and stayed at 500px after the content shrank to 200px.
+
+### Does it work for same-origin iframes without the meta tag?
+
+No. Same-origin iframes need the meta tag too, and the parent's origin must be allowed by `allow-origins`. Without that, my same-origin test stayed at 150px.
+
+### Should I remove my postMessage resize code?
+
+Not yet. Firefox and Safari don't support `frame-sizing`, so keep the `postMessage` path and switch between the two with `@supports` in CSS and `'requestResize' in window` in JavaScript.
