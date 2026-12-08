@@ -1,8 +1,11 @@
 import { ArrowRight, BookOpen } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import BlogExplorer from "@/components/BlogExplorer";
 import PostCard from "@/components/PostCard";
+import PostTile from "@/components/PostTile";
 import { getPosts } from "@/lib/blog";
+import { BLOG_TOPICS, type BlogTopicId, topicsForTags } from "@/lib/blog-topics";
 import { guidePath, guides } from "@/lib/guides";
 import { sharedOpenGraph } from "@/lib/seo";
 
@@ -21,6 +24,10 @@ export const metadata: Metadata = {
 
 export default async function BlogIndex() {
   const posts = await getPosts();
+  const [latest, ...rest] = posts;
+  const counts = Object.fromEntries(
+    BLOG_TOPICS.map((topic) => [topic.id, rest.filter((post) => topicsForTags(post.tags).includes(topic.id)).length]),
+  ) as Record<BlogTopicId, number>;
 
   return (
     <>
@@ -45,15 +52,33 @@ export default async function BlogIndex() {
         ))}
       </div>
 
-      {posts.length ? (
-        <div className="grid gap-4">
-          {posts.map((post, index) => (
-            <PostCard key={post.slug} post={post} headingLevel={2} preloadCover={index === 0} />
-          ))}
-        </div>
+      {latest ? (
+        <section aria-labelledby="latest-post" className="mb-12">
+          <p id="latest-post" className="mb-3 font-mono text-xs uppercase tracking-[0.14em] text-muted">
+            Latest
+          </p>
+          <PostCard post={latest} headingLevel={2} preloadCover featured />
+        </section>
       ) : (
         <div className="tile text-muted">No posts yet. The first one is on its way.</div>
       )}
+
+      {rest.length ? (
+        <section aria-labelledby="all-posts">
+          <h2 id="all-posts" className="mb-4 text-2xl font-semibold tracking-[-0.03em] text-foreground">
+            All posts
+          </h2>
+          <BlogExplorer counts={counts} total={rest.length}>
+            <ul className="blog-grid">
+              {rest.map((post) => (
+                <li key={post.slug} data-topics={topicsForTags(post.tags).join(" ")}>
+                  <PostTile post={post} />
+                </li>
+              ))}
+            </ul>
+          </BlogExplorer>
+        </section>
+      ) : null}
     </>
   );
 }

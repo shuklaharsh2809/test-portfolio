@@ -8,15 +8,18 @@ export default function PostCard({
   post,
   headingLevel = 3,
   preloadCover = false,
+  featured = false,
 }: {
   post: PostSummary;
   headingLevel?: 2 | 3;
   /** Load the cover immediately (use for the first card at the top of a page). */
   preloadCover?: boolean;
+  /** Larger layout with a bigger cover, for the newest post at the top of the blog. */
+  featured?: boolean;
 }) {
   const Heading = headingLevel === 2 ? "h2" : "h3";
   return (
-    <Link href={`/blog/${post.slug}`} className="post-card glow-card">
+    <Link href={`/blog/${post.slug}`} className={featured ? "post-card post-card-featured glow-card" : "post-card glow-card"}>
       <div className="min-w-0 flex-1">
         <p className="font-mono text-xs text-muted">
           <time dateTime={post.publishedAt}>{formatPostDate(post.publishedAt)}</time> · {post.readingMinutes} min read
@@ -39,7 +42,7 @@ export default function PostCard({
       </div>
       {post.cover ? (
         <div className="post-card-cover">
-          <Image src={post.cover} alt="" fill sizes="(max-width: 640px) 100vw, 240px" preload={preloadCover} className="object-cover" />
+          <Image src={post.cover} alt="" fill sizes={featured ? "(max-width: 640px) 100vw, 480px" : "(max-width: 640px) 100vw, 240px"} preload={preloadCover} className="object-cover" />
         </div>
       ) : null}
     </Link>
