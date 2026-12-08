@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import PostBody from "@/components/PostBody";
 import PostCard from "@/components/PostCard";
 import PostCta from "@/components/PostCta";
+import ReadingProgress from "@/components/ReadingProgress";
 import TableOfContents from "@/components/TableOfContents";
 import { formatPostDate, getFaqs, getHeadings, getPost, getPosts, getRelatedPosts } from "@/lib/blog";
 import { profile, SITE_URL } from "@/lib/data";
@@ -106,6 +107,7 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
   return (
     <div className="post-layout" data-toc={showToc}>
     <article className="post-article">
+      <ReadingProgress targetId="post-body" />
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(structuredData) }} />
       <Link href="/blog" className="-ml-2 inline-flex items-center gap-1.5 rounded-full px-2 py-2 text-sm text-muted hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden="true" />
@@ -122,7 +124,14 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
             ))}
           </ul>
         ) : null}
-        <h1 className="mt-4 text-4xl font-semibold leading-[1.08] tracking-[-0.04em] text-foreground sm:text-5xl">
+        {/* Long titles step down a size so they don't fill the first screen */}
+        <h1
+          className={
+            post.title.length > 60
+              ? "mt-4 text-[2rem] font-semibold leading-[1.12] tracking-[-0.035em] text-foreground sm:text-[2.6rem]"
+              : "mt-4 text-4xl font-semibold leading-[1.08] tracking-[-0.04em] text-foreground sm:text-5xl"
+          }
+        >
           {post.title}
         </h1>
         <p className="mt-4 text-lg leading-8 text-muted">{post.summary}</p>
@@ -156,7 +165,7 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
         </div>
       ) : null}
 
-      <div className="mt-10">
+      <div id="post-body" className="mt-10">
         <PostBody node={post.node} />
       </div>
 
