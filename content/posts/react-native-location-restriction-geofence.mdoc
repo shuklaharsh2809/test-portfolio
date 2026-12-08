@@ -1,5 +1,6 @@
 ---
 title: 'How to Restrict Actions by Location in React Native (Geofenced Check-Ins Done Right)'
+seoTitle: 'Geofenced Check-Ins in React Native: Restrict by Location'
 summary: >-
   Only allow check-ins near a work site: React Native location permissions, accuracy, distance checks, spoofed GPS, and why the server must decide.
 publishedAt: 2026-11-25
@@ -175,6 +176,8 @@ Start generous, record every attempt with its distance and accuracy, and tighten
 - Haversine distance, shared by app and server.
 - The server decides, using the raw reading, and records every attempt with reasons.
 - Radius chosen per site from real data, not a guess.
+
+Related: [an offline-first React Native app with expo-sqlite](/blog/react-native-offline-first-expo-sqlite), useful when check-ins happen with poor signal, and [React Native push notifications with FCM](/blog/react-native-push-notifications-fcm-2026).
 
 ## FAQ
 

@@ -4,11 +4,19 @@ import Link from "next/link";
 import PostCard from "@/components/PostCard";
 import { getPosts } from "@/lib/blog";
 import { guidePath, guides } from "@/lib/guides";
+import { sharedOpenGraph } from "@/lib/seo";
 
 export const metadata: Metadata = {
   title: "Blog — Harsh Shukla",
   description: "Notes on building and shipping React Native and web apps: architecture, performance, and lessons from production.",
   alternates: { canonical: "/blog", types: { "application/rss+xml": "/blog/rss.xml" } },
+  openGraph: {
+    ...sharedOpenGraph,
+    type: "website",
+    url: "/blog",
+    title: "Blog — Harsh Shukla",
+    description: "Notes on building and shipping React Native and web apps: architecture, performance, and lessons from production.",
+  },
 };
 
 export default async function BlogIndex() {

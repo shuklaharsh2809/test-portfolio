@@ -1,7 +1,8 @@
 ---
 title: 'Chrome''s frame-sizing: Iframes That Fit Their Content Without postMessage'
+seoTitle: 'Chrome frame-sizing: Iframes That Fit Their Content'
 summary: >-
-  Chrome 154's frame-sizing lets an iframe take its height from the page inside it. How the two-sided opt-in works, what requestResize() does, and a fallback pattern for Firefox and Safari, tested in Chrome 158.
+  Chrome 154's frame-sizing CSS lets an iframe take its height from its content. How the opt-in and requestResize() work, tested in Chrome 158, with a fallback.
 publishedAt: 2026-12-08
 draft: false
 tags:
@@ -249,6 +250,8 @@ As of today:
 - **Safari:** not supported. Tracked in WebKit Bug 314713. WebKit's [standards position](https://github.com/WebKit/standards-positions/issues/653) is also open with no position.
 
 MDN marks the feature as experimental and not Baseline.
+
+Embeds are third-party code, so it's worth reading [how the Optimizely supply chain attack spread through a trusted script](/blog/optimizely-supply-chain-attack-third-party-scripts). And because a late-resizing iframe causes layout shift, see [how I took this site's Lighthouse score from 51 to 100](/blog/nextjs-lighthouse-score-51-to-100).
 
 ## FAQ
 

@@ -1,8 +1,9 @@
 ---
 title: 'TypeScript 7 Broke My Next.js Build: How to Upgrade Safely'
 summary: >-
-  npm install typescript now gives you TypeScript 7, which has no compiler API, and next build fails with a confusing error. Why, and the side-by-side setup that fixes it.
+  npm install typescript now gives you TypeScript 7, which has no compiler API, so older next build fails. Why, and the side-by-side setup that fixes it.
 publishedAt: 2026-11-29
+updatedAt: 2026-12-05
 draft: false
 tags:
   - TypeScript
@@ -132,6 +133,8 @@ npm install -D typescript@^6
 ```
 
 This also applies to any project template or CI job that installs `typescript` without a version range: they'll start pulling 7.0 the next time they install. Always pin a major version for build tools.
+
+If you're on Next.js, also see [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new).
 
 ## FAQ
 

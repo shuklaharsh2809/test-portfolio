@@ -1,7 +1,8 @@
 ---
 title: 'Android Developer Verification Goes Global in January 2027: A Checklist for React Native Teams'
+seoTitle: 'Android Developer Verification 2027: React Native Checklist'
 summary: >-
-  From January 2027, Android starts blocking installs of apps from unverified developers worldwide. What it means for Play apps, test APKs and EAS builds, and what to do this month.
+  From January 2027, Android blocks installs from unverified developers worldwide. What it means for Play apps, test APKs and EAS builds, and what to do now.
 publishedAt: 2026-12-01
 draft: false
 tags:
@@ -81,6 +82,8 @@ One sharp edge: Google says unregistered apps can only be installed **or updated
 6. **For many apps, automate it.** The Android Developer ID Status API checks registration, and the Android Developer Console API registers packages and keys from CI.
 
 For most Play-only apps, this takes a few minutes. Google says registering an app takes less than ten minutes. The work is in finding the builds that don't go through Play, before your testers find them for you.
+
+If you ship test builds or updates outside the Play Store, two related guides: [Expo OTA updates with runtime versions and rollbacks](/blog/expo-eas-update-ota-updates-guide) and [how to ship a React Native app twice a week](/blog/ship-react-native-app-twice-a-week).
 
 ## FAQ
 

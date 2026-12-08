@@ -24,6 +24,22 @@ npx next dev        # or `pnpm dev`
 Open http://localhost:3000/keystatic. Saving writes files straight to `content/posts/`. Locally, drafts are
 visible on `/blog` (with a "Draft" badge) so you can preview them. Commit and push to publish.
 
+## SEO and AEO checklist for every post
+
+The site handles the technical side automatically: canonical URL, Open Graph tags, and `BlogPosting`,
+`BreadcrumbList` and `FAQPage` structured data (the FAQ data is read from the post's `## FAQ` section).
+For each post, check:
+
+- **SEO title**: if the title is over 60 characters, set a shorter `SEO title` (keyword first). It's used in
+  search results and the browser tab; the site name is added only when it still fits in 60 characters.
+- **Summary**: 160 characters or fewer, with the main keyword. It's the meta description.
+- **Answer first**: the opening sentences answer the post's main question directly.
+- **Headings**: phrase `##` headings the way people search ("How do I…", "What is…") where it reads naturally.
+- **FAQ**: end with `## FAQ` and 4–5 `###` questions, each with a short, self-contained answer.
+- **Links**: link to at least 2 related posts.
+- **Last updated**: when you meaningfully revise a published post, set `Last updated`. It's shown on the
+  post and sent to search engines (sitemap and structured data).
+
 ## One-time setup: connect the online editor to GitHub
 
 The online editor saves each post as a commit, so it needs a GitHub App. You only do this once.

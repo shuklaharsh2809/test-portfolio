@@ -1,5 +1,6 @@
 ---
 title: 'Multi-Tenant SaaS Architecture: How to Keep Each Customer''s Data Isolated'
+seoTitle: 'Multi-Tenant SaaS: How to Isolate Each Customer''s Data'
 summary: >-
   Keep each customer's data isolated in a multi-tenant SaaS: scoped queries, session-derived tenants, database constraints and isolation tests.
 publishedAt: 2026-11-22
@@ -132,6 +133,8 @@ FitGrid goes one step further with **mutation checks**: deliberately removing th
 - Scope every query through shared helpers, and return 404 for out-of-scope records.
 - Back the application checks with composite foreign keys or row-level security.
 - Write tests that try to cross tenants, and make sure removing a check breaks them.
+
+Related: [making AI agent tool calls safe to retry with idempotency keys](/blog/ai-agent-tool-call-retries-idempotency), and [an offline-first sync design with an outbox table](/blog/react-native-offline-first-expo-sqlite).
 
 ## FAQ
 
