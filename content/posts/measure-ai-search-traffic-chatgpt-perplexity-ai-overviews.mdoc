@@ -1,0 +1,242 @@
+---
+title: 'How to Measure Traffic from AI Search: Google AI Overviews, ChatGPT and Perplexity'
+summary: >-
+  Search Console now shows AI Overviews and AI Mode clicks. A practical guide to measuring AI search: Search Console, Bing AI Performance, GA4 referrers, and logging AI bot fetches in a Next.js 16 proxy.
+publishedAt: 2026-12-08
+draft: false
+tags:
+  - SEO
+  - AEO
+  - Analytics
+  - AI Search
+cover: /blog/measure-ai-search-traffic-chatgpt-perplexity-ai-overviews/cover.jpg
+---
+"Are we getting traffic from AI search?" is a simple question with a messy answer. Google's AI answers live inside Google's own results. ChatGPT and Perplexity send some clicks with a clear referrer and some with none. And a lot of "AI traffic" isn't people at all: it's bots fetching your page so a model can answer someone else's question.
+
+There isn't one dashboard for this. There are four places to look, and each one sees a different slice. This guide covers what each one can tell you, how to set it up, and where the numbers stop being trustworthy. If you want to get cited in the first place, see my [AEO guide for developers](/blog/aeo-answer-engine-optimization-developers); for the basics, see the [technical SEO checklist for Next.js 16](/blog/nextjs-16-seo-checklist). This post is only about measuring.
+
+![Four measurement layers for AI search: Search Console and Bing Webmaster Tools report impressions and citations inside the AI surface, GA4 or Vercel Web Analytics catch human clicks by referrer and utm_source, and server logs from a Next.js proxy catch AI bot fetches by user agent](/blog/measure-ai-search-traffic-chatgpt-perplexity-ai-overviews/ai-traffic-measurement-layers.jpg)
+
+## The four layers
+
+| Layer | Where | What it sees | What it misses |
+| --- | --- | --- | --- |
+| Google's own report | Search Console | Impressions, clicks and CTR in AI Overviews and AI Mode | ChatGPT, Perplexity, the Gemini app |
+| Microsoft's own report | Bing Webmaster Tools | Citations in Copilot and Bing AI summaries | Clicks |
+| Client-side analytics | GA4, Vercel Web Analytics | Human visits with a referrer or `utm_source` | Visits with no referrer, all bots |
+| Server logs | Your proxy, CDN or host | AI bots fetching pages | Whether a human ever saw the answer |
+
+Use all four. Each one corrects the others.
+
+## Google: the generative AI report in Search Console
+
+Google launched [Search generative AI performance reports](https://developers.google.com/search/blog/2026/06/gen-ai-performance-reports) on June 3, 2026, first for a subset of sites. They covered impressions only, and Google says they reached all sites worldwide by August 31, 2026.
+
+On December 1, 2026, Google [added clicks and average CTR](https://developers.google.com/search/blog/2026/12/search-generative-ai-insights) to those reports. Until then you could see that your pages appeared in AI Overviews, but not whether anyone clicked.
+
+What you get, per the [Search Console help page](https://support.google.com/webmasters/answer/16984139?hl=en):
+
+- **Metrics:** clicks, impressions and CTR from AI Overviews and AI Mode.
+- **Dimensions:** pages, countries, dates and devices.
+- **Not included:** Search Labs experiments, and the Gemini app or other non-Search Google products.
+- **Export:** an export button for chart and table data.
+
+What you don't get:
+
+- **No per-query data.** The same December update added a "Generative AI features" card to the Insights report that groups similar queries into themes and shows an impression share range (for groups with over 100 impressions). Google says that card is rolling out gradually.
+- **No split between AI Overviews and AI Mode.** They're reported together.
+- **No documented API.** Neither the blog post nor the help page mentions the Search Analytics API, so plan on exporting from the UI.
+
+One thing to keep straight: the help page says the report draws on the "Web" search type from the main Performance report. So AI clicks aren't extra traffic on top of your Search totals. They're a slice of it. In your analytics, these visits arrive from google.com and look like any other organic click. Search Console is the only place that tells them apart.
+
+## Bing: citations, not clicks
+
+Microsoft launched [AI Performance in Bing Webmaster Tools](https://blogs.bing.com/webmaster/February-2026/Introducing-AI-Performance-in-Bing-Webmaster-Tools-Public-Preview) as a public preview on February 10, 2026. It covers Microsoft Copilot, AI-generated summaries in Bing and "select partner integrations." It reports total citations, average cited pages, grounding queries (a sample of the phrases the AI used to retrieve your content) and per-page citation counts.
+
+A [June 16, 2026 update](https://blogs.bing.com/search/June-2026/New-AI-Visibility-Insights-in-Bing-Webmaster-Tools-Intents-Topics-Citation-Share-Compare) added intents, topics, a citation share per grounding query, and period comparison. Neither post describes click data. So Bing tells you how often you're cited; your analytics has to tell you whether that turned into visits.
+
+## Human clicks: referrers and utm_source
+
+When someone clicks a link in ChatGPT, Perplexity, Gemini, Copilot or Claude on the web, the visit usually arrives with a referrer from that product's domain: `chatgpt.com`, `perplexity.ai`, `gemini.google.com`, `copilot.microsoft.com`, `claude.ai`.
+
+ChatGPT also tags links. In 2025, OpenAI's Publishers and Developers FAQ said that "ChatGPT automatically includes the UTM parameter utm_source=chatgpt.com in referral URLs." That help page has since been replaced, so I couldn't confirm it against a current OpenAI page. Check your own data for `utm_source=chatgpt.com` rather than taking it on trust. Where the tag is present, it matters, because it survives in cases where the referrer doesn't.
+
+### A GA4 channel for AI assistants
+
+By default GA4 files these visits under Referral, mixed in with everything else. Google's [custom channel groups help page](https://support.google.com/analytics/answer/13051316?hl=en) walks through an "AI assistants" channel:
+
+1. In **Admin**, under **Data display**, click **Channel groups**.
+2. Click **Create new channel group**. This copies the default group.
+3. Click **Add new channel**, name it "AI assistants", and add a condition with **matches regex**.
+4. Click **Reorder** and move "AI assistants" **above Referral**. GA4 puts traffic in the first channel whose definition it matches.
+5. Save the group.
+
+Google's example regex is broad (it matches anything containing `gpt`, `copilot`, `gemini` and so on). I prefer a stricter one on **Source**, so a random site with "ai" in its domain doesn't land in the bucket:
+
+```text
+^(.*\.)?(chatgpt\.com|openai\.com|perplexity\.ai|gemini\.google\.com|copilot\.microsoft\.com|claude\.ai)$
+```
+
+Because `utm_source=chatgpt.com` sets the session source to `chatgpt.com`, the same pattern catches tagged ChatGPT clicks too. Google's help page says custom channel groups apply to reports retroactively, and standard properties get two custom groups.
+
+### If you use Vercel Web Analytics
+
+This site uses Vercel Web Analytics, loaded only in production. Its [Referrers panel](https://vercel.com/docs/analytics/using-web-analytics) is enough to spot `chatgpt.com` or `perplexity.ai` visits. Two notes from Vercel's docs: the UTM Parameters panel needs Web Analytics Plus or Enterprise, and [Web Analytics doesn't count bots](https://vercel.com/docs/analytics), so it can't show you AI crawlers at all. For that you need the server.
+
+## AI bots: tag them in a Next.js 16 proxy
+
+AI products fetch pages to build search indexes, to train models, and to answer a user's question in the moment. Those fetches never run your analytics script, but they do hit your server with a user agent:
+
+| Token | Vendor | Purpose (per vendor docs) |
+| --- | --- | --- |
+| `OAI-SearchBot` | OpenAI | ChatGPT search results |
+| `ChatGPT-User` | OpenAI | Fetches when a user asks ChatGPT something |
+| `GPTBot` | OpenAI | Training crawler |
+| `PerplexityBot` | Perplexity | Perplexity search results |
+| `Perplexity-User` | Perplexity | Fetches for a user's question |
+| `Claude-SearchBot` | Anthropic | Search result quality |
+| `Claude-User` | Anthropic | Fetches for a Claude user's question |
+| `ClaudeBot` | Anthropic | Training crawler |
+
+Sources: [OpenAI](https://developers.openai.com/api/docs/bots), [Perplexity](https://docs.perplexity.ai/guides/bots), [Anthropic](https://support.claude.com/en/articles/8896518-does-anthropic-crawl-data-from-the-web-and-how-can-site-owners-block-the-crawler).
+
+The `-User` agents are the interesting ones. A `ChatGPT-User` fetch means a real person asked a question and ChatGPT read your page to answer it. That's demand, even when nobody clicks through.
+
+Don't look for `Google-Extended` in your logs. Google's [crawler docs](https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers) say it "doesn't have a separate HTTP request user agent string." It's a robots.txt control token only; the fetches use normal Google crawlers.
+
+In Next.js 16, middleware is now called proxy: the file is `proxy.ts` and the export is `proxy`. Here's a version that writes one JSON log line for AI bot fetches and for human visits from AI referrers. I type-checked it against Next.js 16.2:
+
+```ts
+// proxy.ts
+import { NextResponse, type NextRequest } from "next/server";
+
+// Tokens from each vendor's bot docs. First match wins.
+const AI_AGENTS: [token: string, kind: "search" | "user" | "training"][] = [
+  ["OAI-SearchBot", "search"],
+  ["ChatGPT-User", "user"],
+  ["GPTBot", "training"],
+  ["PerplexityBot", "search"],
+  ["Perplexity-User", "user"],
+  ["Claude-SearchBot", "search"],
+  ["Claude-User", "user"],
+  ["ClaudeBot", "training"],
+];
+
+// Referrer hosts and utm_source values for clicks out of AI answers.
+const AI_REFERRERS =
+  /(^|\.)(chatgpt\.com|openai\.com|perplexity\.ai|gemini\.google\.com|copilot\.microsoft\.com|claude\.ai)$/;
+
+export function proxy(request: NextRequest) {
+  const ua = request.headers.get("user-agent") ?? "";
+  const bot = AI_AGENTS.find(([token]) => ua.includes(token));
+
+  let referrerHost = "";
+  try {
+    referrerHost = new URL(request.headers.get("referer") ?? "").hostname;
+  } catch {}
+  const utm = request.nextUrl.searchParams.get("utm_source") ?? "";
+  const aiClick = AI_REFERRERS.test(referrerHost) || AI_REFERRERS.test(utm);
+
+  if (bot || aiClick) {
+    console.log(
+      JSON.stringify({
+        tag: bot ? "ai-bot" : "ai-referral",
+        agent: bot?.[0],
+        kind: bot?.[1],
+        referrer: referrerHost || undefined,
+        utm: utm || undefined,
+        path: request.nextUrl.pathname,
+        ip: request.headers.get("x-forwarded-for")?.split(",")[0]?.trim(),
+        at: new Date().toISOString(),
+      }),
+    );
+  }
+
+  return NextResponse.next();
+}
+
+export const config = {
+  // Skip static assets and Next internals.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|svg|webp|css|js)$).*)"],
+};
+```
+
+If you already have a `proxy.ts` (for redirects, auth), add the logging to the top of your existing function. You can only have one.
+
+Once the lines land in your log drain or exported logs as JSON, counting them is one `jq` command:
+
+```bash
+jq -r 'select(.tag) | [.tag, (.agent // .referrer // .utm), .path] | @tsv' logs.jsonl \
+  | sort | uniq -c | sort -rn | head -20
+```
+
+On a plain nginx or Apache access log you don't need the proxy at all. Count by agent, then see which pages user-triggered fetches hit:
+
+```bash
+grep -oE 'OAI-SearchBot|ChatGPT-User|GPTBot|PerplexityBot|Perplexity-User|Claude-SearchBot|Claude-User|ClaudeBot' access.log \
+  | sort | uniq -c | sort -rn
+
+awk -F'"' '/ChatGPT-User|Perplexity-User|Claude-User/ { split($2, r, " "); print r[2] }' access.log \
+  | sort | uniq -c | sort -rn | head
+```
+
+### Verify the IP, not just the user agent
+
+Anyone can send `ChatGPT-User` in a header. OpenAI publishes IP ranges per bot (for example `https://openai.com/chatgpt-user.json` and `https://openai.com/searchbot.json`), Perplexity publishes `perplexitybot.json` and `perplexity-user.json` and says to check them regularly, and Anthropic publishes `claude.com/crawling/bots.json`. The OpenAI and Perplexity files share a `prefixes` format, so a small check works for both:
+
+```python
+# check_ip.py  usage: python3 check_ip.py chatgpt-user.json 203.0.113.7
+import ipaddress, json, sys
+
+ranges = json.load(open(sys.argv[1]))["prefixes"]
+nets = [ipaddress.ip_network(p.get("ipv4Prefix") or p.get("ipv6Prefix")) for p in ranges]
+ip = ipaddress.ip_address(sys.argv[2])
+print("verified" if any(ip in n for n in nets) else "NOT in published ranges")
+```
+
+### Vercel's built-in option
+
+If you're on Vercel, the Firewall's [AI Bots managed ruleset](https://vercel.com/docs/vercel-firewall/vercel-waf/managed-rulesets) is available on all plans and can **Log** (or deny) AI Crawlers and AI Assistants as separate categories. Vercel added the separate categories on [October 29, 2026](https://vercel.com/changelog/block-ai-crawlers-and-assistants-independently-with-managed-rules). Setting both to Log gives you a maintained bot list with no code.
+
+## What to actually track
+
+I'd keep four numbers per month, side by side:
+
+1. **Google AI clicks and CTR** from the Search Console report, per page.
+2. **Bing citations** from AI Performance.
+3. **AI referral sessions** from your GA4 channel or referrers panel, per engine.
+4. **User-triggered fetches** (`ChatGPT-User`, `Perplexity-User`, `Claude-User`) from logs, per page.
+
+Citations and fetches tell you whether you're in the answers. Clicks tell you whether that's worth anything to the site. They don't move together, and you shouldn't expect them to.
+
+Be careful reading trends in citation counts. When an engine changes its model or interface, it can start showing more or fewer links per answer, so your count can move without anything changing on your side. Before deciding your content won or lost, compare your referrals from that engine with its overall usage trend.
+
+## Honest limitations
+
+- **Dark traffic.** Mobile and desktop apps, copied links and strict referrer policies often send no referrer at all. Those visits land in Direct. Only `utm_source=chatgpt.com` saves some of them.
+- **Google AI clicks are invisible in analytics.** They come from google.com like any organic click. Only Search Console separates them, and only in aggregate.
+- **No query data for AI surfaces.** Google gives query groups; Bing gives a sample of grounding queries.
+- **Bot fetches aren't views.** One `ChatGPT-User` fetch can feed an answer one person reads, or none.
+- **Agents change.** Re-check vendor bot docs every few months.
+
+## FAQ
+
+### When did Search Console start showing AI Overview clicks?
+
+On December 1, 2026. Google added clicks and average CTR to the Search generative AI performance reports, which had shown impressions only since their June 2026 launch.
+
+### Can I get AI Overview data through the Search Console API?
+
+Neither Google's December announcement nor the help page mentions API access. For now, use the report's export button.
+
+### Why does ChatGPT traffic show up as Direct in my analytics?
+
+Because many clicks arrive without a referrer, especially from apps. ChatGPT has tagged its links with `utm_source=chatgpt.com`, so check for that source before assuming the traffic is lost.
+
+### Is Google-Extended a bot I can find in my logs?
+
+No. Google says it has no separate user agent string. It's a robots.txt token that controls use of content Google's normal crawlers already fetch.
+
+### Which AI bot visits mean a real person asked about my content?
+
+The user-triggered agents: `ChatGPT-User`, `Perplexity-User` and `Claude-User`. Search agents like `OAI-SearchBot` and `PerplexityBot` power search results, and `GPTBot` and `ClaudeBot` are training crawlers.
