@@ -13,7 +13,7 @@ cover: /blog/nextjs-16-seo-checklist/cover.jpg
 ---
 Next.js gives you most of technical SEO for free: server rendering, a typed Metadata API, and file conventions for `sitemap.xml`, `robots.txt` and Open Graph images. But built in doesn't mean set up correctly. A canonical inherited from the wrong layout won't break your build. It just quietly costs you.
 
-This is the checklist I use, with the code. The snippets were type-checked with `tsc` against `next@16.2.9`, the version this site runs. Next.js 16.5 is the latest stable release, and its [release post](https://nextjs.org/blog/next-16-5) doesn't change any of these APIs. I also ran each check against this site's live HTML and found a few gaps of my own.
+This is the checklist I use, with the code. The snippets were type-checked with `tsc` against `next@16.2.9`, the version this site runs. Next.js 16.5 is the latest stable release, and its [release post](https://nextjs.org/blog/next-16-5) doesn't change any of these APIs. I also ran each check against this site's live HTML, found a few gaps of my own, and fixed them.
 
 ![How a search crawler reads a Next.js 16 page: robots.txt and sitemap.xml lead it to a URL, redirects and status codes decide whether the URL is valid, the server HTML carries the content, and the head carries the title, canonical, Open Graph tags and JSON-LD](/blog/nextjs-16-seo-checklist/crawler-flow.jpg)
 
@@ -289,12 +289,12 @@ I wrote up how I took this site [from a Lighthouse score of 51 to 100](/blog/nex
 
 ## What I found on my own site
 
-Running this against my live HTML turned up four gaps:
+Running this against my live HTML turned up four gaps. I fixed all of them the same day, and each fix is a pattern from this checklist:
 
-- **Posts have no `og:url` or `og:site_name`.** Each post's own `openGraph` replaces the layout's. The shared object from section 2 fixes it.
-- **The root canonical leaks.** My root layout sets `alternates: { canonical: "/" }`, so a missing URL returns a 404 with `noindex` and a canonical pointing to the homepage. `/blog` also inherits the homepage `og:url`.
-- **JSON-LD uses plain `JSON.stringify`.** The content is mine, so the risk is low, but it's a one-line fix.
-- **Only posts have `lastModified` in the sitemap.**
+- **Posts had no `og:url` or `og:site_name`.** Each post's own `openGraph` replaced the layout's. Fixed with the shared object from section 2, spread into every page's `openGraph` along with its own `url`.
+- **The root canonical leaked.** My root layout set `alternates: { canonical: "/" }`, so a missing URL returned a 404 with `noindex` and a canonical pointing to the homepage, and `/blog` inherited the homepage `og:url`. Fixed by moving the canonical and `og:url` into the homepage's own metadata. Now every page sets its own, and a 404 has none.
+- **JSON-LD used plain `JSON.stringify`.** The content is mine, so the risk was low, but it was a one-line fix: a small helper that escapes `<`, used for every JSON-LD block.
+- **Only posts had `lastModified` in the sitemap.** Now the home page, blog and guides use their newest post's date, case studies have their own date, and revised posts use a "last updated" date instead of the publish date.
 
 None of these broke the build. That's why you check the output, not just the code.
 

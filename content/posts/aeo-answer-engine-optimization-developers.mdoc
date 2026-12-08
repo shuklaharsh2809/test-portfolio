@@ -130,7 +130,7 @@ Google's guide is blunt: "Structured data isn't required for generative AI searc
 
 Two rich results people still chase are gone. Google limited FAQ rich results to authoritative government and health sites in [August 2023](https://developers.google.com/search/blog/2023/08/howto-faq-changes), then the [changelog](https://developers.google.com/search/updates) shows they stopped appearing on May 7, 2026, with documentation removed on June 15, 2026. HowTo rich results were fully deprecated in September 2023.
 
-My blog post template emits a `BlogPosting` JSON-LD block with `headline`, `description`, `datePublished`, an `author` (a `Person` with a name and URL) and the post `url`. That's an honest baseline. Improvements I'd consider: adding `dateModified` and `image`, and making the sitemap's `lastModified` track real edits instead of the publish date it uses today.
+My blog post template emits a `BlogPosting` JSON-LD block with `headline`, `description`, `datePublished`, an `author` (a `Person` with a name and URL) and the post `url`. After writing this post, I added `dateModified` and `image`, plus a "last updated" date that's shown on revised posts and used for the sitemap's `lastModified`, so search engines see real edit dates instead of only the publish date.
 
 ```tsx
 const structuredData = {
@@ -139,7 +139,7 @@ const structuredData = {
   headline: post.title,
   description: post.summary,
   datePublished: post.publishedAt,
-  dateModified: post.updatedAt ?? post.publishedAt, // suggested addition
+  dateModified: post.updatedAt || post.publishedAt,
   author: { "@type": "Person", name: profile.name, url: SITE_URL },
   url: `${SITE_URL}/blog/${post.slug}`,
 };
