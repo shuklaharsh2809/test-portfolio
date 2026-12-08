@@ -1,4 +1,5 @@
 import { ArrowRight, ArrowUpRight, Briefcase, GraduationCap, Mail, Sparkles } from "lucide-react";
+import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import {
@@ -40,6 +41,12 @@ import TechIcon from "@/components/TechIcon";
 import { getPosts } from "@/lib/blog";
 import { getCaseStudy } from "@/lib/case-studies";
 import { builds, education, experience, links, principles, profile, projects, SITE_URL, skills } from "@/lib/data";
+import { jsonLd, SITE_DESCRIPTION, SITE_TITLE, sharedOpenGraph } from "@/lib/seo";
+
+export const metadata: Metadata = {
+  alternates: { canonical: "/" },
+  openGraph: { ...sharedOpenGraph, type: "profile", url: "/", title: SITE_TITLE, description: SITE_DESCRIPTION },
+};
 
 const personStructuredData = {
   "@context": "https://schema.org",
@@ -162,7 +169,7 @@ export default async function Home() {
 
   return (
     <>
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(personStructuredData) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(personStructuredData) }} />
       <a href="#work" className="skip-link">
         Skip to content
       </a>

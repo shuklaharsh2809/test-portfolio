@@ -1,7 +1,8 @@
 ---
 title: 'The Optimizely Hack: How a Trusted Script Hit 178 Sites, and How to Protect Yours'
+seoTitle: 'Optimizely Supply Chain Attack: Protect Third-Party Scripts'
 summary: >-
-  A trusted A/B-testing script swapped crypto addresses and skimmed cards on 178 major sites. What happened, why most CSPs didn't stop it, and a Next.js setup that would have.
+  A trusted A/B-testing script skimmed cards on 178 major sites. What happened, why most CSPs didn't stop it, and a Next.js setup that would have.
 publishedAt: 2026-11-28
 draft: false
 tags:
@@ -202,6 +203,8 @@ If you visited an affected site that day: update your iPhone or iPad, check any 
 ## The lesson
 
 Every script you load runs with the same power as your own code. The Optimizely attack didn't need a vulnerability in any victim's code; it needed one trusted vendor to serve something new for a few hours. The defenses that worked weren't exotic: fewer scripts, clean sensitive pages, a CSP that lists hosts instead of trusting chains, and monitoring that notices change.
+
+Related: [the Node2Shell Node.js vulnerability and how to patch it](/blog/node2shell-nodejs-brotli-cve-2026-111497), and [Chrome's new frame-sizing for third-party iframes](/blog/chrome-frame-sizing-responsive-iframes), which makes iframe embeds easier to size.
 
 ## FAQ
 

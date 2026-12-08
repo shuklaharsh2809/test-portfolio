@@ -7,9 +7,10 @@ import PostBody from "@/components/PostBody";
 import PostCard from "@/components/PostCard";
 import PostCta from "@/components/PostCta";
 import TableOfContents from "@/components/TableOfContents";
-import { formatPostDate, getHeadings, getPost, getPosts, getRelatedPosts } from "@/lib/blog";
+import { formatPostDate, getFaqs, getHeadings, getPost, getPosts, getRelatedPosts } from "@/lib/blog";
 import { profile, SITE_URL } from "@/lib/data";
 import { guidePath, guidesForPost } from "@/lib/guides";
+import { jsonLd, sharedOpenGraph } from "@/lib/seo";
 
 // Posts only change through a deploy (a commit from the editor), so every page is built ahead of time.
 export const dynamicParams = false;
@@ -19,19 +20,32 @@ export async function generateStaticParams() {
   return posts.map((post) => ({ slug: post.slug }));
 }
 
+function withSiteName(title: string) {
+  const full = `${title} — ${profile.name}`;
+  return full.length <= 60 ? full : title;
+}
+
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const post = await getPost((await params).slug);
   if (!post) return {};
+  const url = `/blog/${post.slug}`;
   return {
-    title: `${post.title} — ${profile.name}`,
+    // Search results cut titles at about 60 characters: use the short SEO title when set,
+    // and only add the site name when it still fits.
+    title: { absolute: withSiteName(post.seoTitle || post.title) },
     description: post.summary,
-    alternates: { canonical: `/blog/${post.slug}` },
+    keywords: [...post.tags],
+    alternates: { canonical: url },
     openGraph: {
+      ...sharedOpenGraph,
       type: "article",
+      url,
       title: post.title,
       description: post.summary,
       publishedTime: post.publishedAt,
+      ...(post.updatedAt ? { modifiedTime: post.updatedAt } : {}),
       authors: [profile.name],
+      tags: [...post.tags],
       ...(post.cover ? { images: [post.cover] } : {}),
     },
     twitter: { card: "summary_large_image", title: post.title, description: post.summary },
@@ -46,20 +60,53 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
   const showToc = headings.length >= 4;
   const related = await getRelatedPosts(post.slug, post.tags);
 
-  const structuredData = {
-    "@context": "https://schema.org",
-    "@type": "BlogPosting",
-    headline: post.title,
-    description: post.summary,
-    datePublished: post.publishedAt,
-    author: { "@type": "Person", name: profile.name, url: SITE_URL },
-    url: `${SITE_URL}/blog/${post.slug}`,
-  };
+  const url = `${SITE_URL}/blog/${post.slug}`;
+  const author = { "@type": "Person", name: profile.name, url: SITE_URL };
+  const faqs = getFaqs(post.node);
+  const structuredData = [
+    {
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: post.title,
+      description: post.summary,
+      datePublished: post.publishedAt,
+      dateModified: post.updatedAt || post.publishedAt,
+      author,
+      publisher: author,
+      url,
+      mainEntityOfPage: url,
+      inLanguage: "en",
+      keywords: post.tags.join(", "),
+      ...(post.cover ? { image: `${SITE_URL}${post.cover}` } : {}),
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: SITE_URL },
+        { "@type": "ListItem", position: 2, name: "Blog", item: `${SITE_URL}/blog` },
+        { "@type": "ListItem", position: 3, name: post.title, item: url },
+      ],
+    },
+    ...(faqs.length
+      ? [
+          {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            mainEntity: faqs.map((faq) => ({
+              "@type": "Question",
+              name: faq.question,
+              acceptedAnswer: { "@type": "Answer", text: faq.answer },
+            })),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <div className="post-layout" data-toc={showToc}>
     <article className="post-article">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(structuredData) }} />
       <Link href="/blog" className="-ml-2 inline-flex items-center gap-1.5 rounded-full px-2 py-2 text-sm text-muted hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden="true" />
         All posts
@@ -85,7 +132,13 @@ export default async function BlogPost({ params }: { params: Promise<{ slug: str
           </span>
           <span>
             <span className="font-medium text-foreground">{profile.name}</span> ·{" "}
-            <time dateTime={post.publishedAt}>{formatPostDate(post.publishedAt)}</time> · {post.readingMinutes} min read
+            <time dateTime={post.publishedAt}>{formatPostDate(post.publishedAt)}</time>
+            {post.updatedAt && post.updatedAt !== post.publishedAt ? (
+              <>
+                {" "}· Updated <time dateTime={post.updatedAt}>{formatPostDate(post.updatedAt)}</time>
+              </>
+            ) : null}{" "}
+            · {post.readingMinutes} min read
             {post.draft ? <span className="draft-badge">Draft</span> : null}
           </span>
         </div>

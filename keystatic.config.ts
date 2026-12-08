@@ -25,9 +25,14 @@ export default config({
           name: { label: "Title", validation: { length: { min: 1, max: 120 } } },
           slug: { label: "URL slug", description: "The post lives at /blog/<slug>" },
         }),
+        seoTitle: fields.text({
+          label: "SEO title",
+          description: "Optional. A shorter title (60 characters max) for search results and the browser tab. The post's own title is used if empty.",
+          validation: { length: { max: 60 } },
+        }),
         summary: fields.text({
           label: "Summary",
-          description: "One or two sentences. Shown on the blog list and in link previews.",
+          description: "One or two sentences, ideally 160 characters or fewer (search results cut off longer ones). Shown on the blog list, in link previews and as the meta description.",
           multiline: true,
           validation: { length: { min: 1, max: 240 } },
         }),
@@ -35,6 +40,10 @@ export default config({
           label: "Publish date",
           defaultValue: { kind: "today" },
           validation: { isRequired: true },
+        }),
+        updatedAt: fields.date({
+          label: "Last updated",
+          description: "Optional. Set when you meaningfully revise a published post; shown on the post and sent to search engines.",
         }),
         draft: fields.checkbox({
           label: "Draft",

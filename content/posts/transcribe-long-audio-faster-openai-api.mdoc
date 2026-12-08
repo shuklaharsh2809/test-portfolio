@@ -1,5 +1,6 @@
 ---
 title: How to Transcribe Long Audio Faster with the OpenAI API (Chunking + Parallel Processing)
+seoTitle: 'Transcribe Long Audio Faster with the OpenAI API'
 summary: >-
   Transcribe long audio faster with the OpenAI API: split recordings into chunks, process them in parallel, and stitch the transcript. TypeScript code included.
 publishedAt: 2026-11-22
@@ -142,6 +143,8 @@ The same pattern works for any step after transcription. Summaries and AI-enhanc
 - Run chunks through a **bounded** worker pool to stay inside rate limits.
 - Retry per chunk with backoff, so one failure does not restart the job.
 - Use a shared glossary `prompt` to keep names consistent across chunks.
+
+Related: [making AI agent tool calls safe to retry](/blog/ai-agent-tool-call-retries-idempotency), which applies to any retried API job, and [streaming AI responses in React Native](/blog/react-native-stream-ai-responses).
 
 ## FAQ
 

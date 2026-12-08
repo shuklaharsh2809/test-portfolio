@@ -2,21 +2,20 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import SiteAnalytics from "@/components/SiteAnalytics";
 import { SITE_URL } from "@/lib/data";
+import { SITE_DESCRIPTION, SITE_TITLE, sharedOpenGraph } from "@/lib/seo";
 import "./globals.css";
 
 const sans = Geist({ subsets: ["latin"], variable: "--font-geist" });
 const mono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono" });
 
-const title = "Harsh Shukla — Software Engineer · React Native, React & TypeScript";
-const description =
-  "Software engineer with 2+ years building and shipping production web and mobile apps with React Native, React, and TypeScript. At Appeneure Technologies, works on OneKey Notes (1,500+ users) and GoodHuman.";
+const title = SITE_TITLE;
+const description = SITE_DESCRIPTION;
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title,
   description,
   authors: [{ name: "Harsh Shukla" }],
-  alternates: { canonical: "/" },
   keywords: [
     "Harsh Shukla",
     "Software Engineer",
@@ -27,7 +26,8 @@ export const metadata: Metadata = {
     "Mobile App Developer",
     "Noida",
   ],
-  openGraph: { type: "profile", url: SITE_URL, siteName: "Harsh Shukla", title, description },
+  // Pages set their own canonical and og:url; a canonical here would be inherited by every page (and 404s).
+  openGraph: { ...sharedOpenGraph, type: "website", title, description },
   twitter: { card: "summary_large_image", title, description },
 };
 

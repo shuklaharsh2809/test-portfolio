@@ -1,5 +1,6 @@
 ---
 title: 'React Native Push Notifications with Firebase Cloud Messaging (2026 Guide)'
+seoTitle: 'React Native Push Notifications with FCM (2026 Guide)'
 summary: >-
   Set up push notifications in React Native with Firebase Cloud Messaging: permissions, tokens, foreground and tap handling, sending, and what's changing in 2026.
 publishedAt: 2026-11-25
@@ -206,6 +207,8 @@ Firebase is moving device registration from **registration tokens** to **Firebas
 - Taps work from both background and closed states, and routes in `data` are validated.
 - The server deletes tokens that return `messaging/registration-token-not-registered`.
 - Test on real devices: iOS simulators have limited push support, and notification behavior differs across Android manufacturers.
+
+Notifications often open a specific screen, so see [deep links and universal links in Expo Router](/blog/react-native-deep-links-universal-links-expo-router).
 
 ## FAQ
 

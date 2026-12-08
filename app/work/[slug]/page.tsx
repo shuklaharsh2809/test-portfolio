@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import PostCta from "@/components/PostCta";
 import { getCaseStudy, caseStudies } from "@/lib/case-studies";
 import { profile, projects, SITE_URL } from "@/lib/data";
+import { jsonLd, sharedOpenGraph } from "@/lib/seo";
 
 // Case studies only change through a deploy, so every page is built ahead of time.
 export const dynamicParams = false;
@@ -28,7 +29,7 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     title: `${project.name} case study — ${profile.name}`,
     description: study.summary,
     alternates: { canonical: `/work/${study.slug}` },
-    openGraph: { type: "article", title: study.title, description: study.summary },
+    openGraph: { ...sharedOpenGraph, type: "article", url: `/work/${study.slug}`, title: study.title, description: study.summary },
   };
 }
 
@@ -52,7 +53,7 @@ export default async function CaseStudyPage({ params }: { params: Promise<{ slug
       className="mx-auto max-w-3xl"
       style={{ "--brand": project.brand, "--shot-bg": project.shotBg } as React.CSSProperties}
     >
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(structuredData) }} />
       <Link href="/#work" className="-ml-2 inline-flex items-center gap-1.5 rounded-full px-2 py-2 text-sm text-muted hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden="true" />
         All work

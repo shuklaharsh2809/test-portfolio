@@ -1,5 +1,6 @@
 ---
 title: 'React Native In-App Subscriptions with RevenueCat: A Production Guide (2026)'
+seoTitle: 'React Native In-App Subscriptions with RevenueCat'
 summary: >-
   Add in-app subscriptions to a React Native app with RevenueCat: offerings, paywalls, purchases, restores, entitlements and webhooks, with current SDK code.
 publishedAt: 2026-11-24
@@ -260,6 +261,8 @@ The most common launch problem is an **empty offering**: products not yet approv
 - Prices come from `priceString`, never hard-coded.
 - Webhooks verify the Authorization header, return 200 fast, are idempotent, and revoke on `EXPIRATION`.
 - Sandbox and production events are kept apart.
+
+Related: [React Native push notifications with Firebase Cloud Messaging](/blog/react-native-push-notifications-fcm-2026), and [how to ship a React Native app twice a week](/blog/ship-react-native-app-twice-a-week).
 
 ## FAQ
 

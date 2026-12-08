@@ -7,6 +7,7 @@ import PostCta from "@/components/PostCta";
 import { getPosts } from "@/lib/blog";
 import { profile, SITE_URL } from "@/lib/data";
 import { getGuide, guidePath, guides } from "@/lib/guides";
+import { jsonLd, sharedOpenGraph } from "@/lib/seo";
 
 // Guides only change through a deploy, so every page is built ahead of time.
 export const dynamicParams = false;
@@ -22,7 +23,13 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     title: `${guide.title}: A Practical Guide — ${profile.name}`,
     description: guide.description,
     alternates: { canonical: guidePath(guide) },
-    openGraph: { type: "website", title: `${guide.title}: A Practical Guide`, description: guide.description },
+    openGraph: {
+      ...sharedOpenGraph,
+      type: "website",
+      url: guidePath(guide),
+      title: `${guide.title}: A Practical Guide`,
+      description: guide.description,
+    },
   };
 }
 
@@ -57,7 +64,7 @@ export default async function GuidePage({ params }: { params: Promise<{ slug: st
 
   return (
     <div className="mx-auto max-w-3xl">
-      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(structuredData) }} />
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: jsonLd(structuredData) }} />
       <Link href="/blog" className="-ml-2 inline-flex items-center gap-1.5 rounded-full px-2 py-2 text-sm text-muted hover:text-foreground">
         <ArrowLeft className="size-4" aria-hidden="true" />
         All posts
