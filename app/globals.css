@@ -215,6 +215,12 @@
     background: color-mix(in srgb, var(--tile) 85%, transparent);
   }
 
+  /* On a dark page, bright screenshots and text show through 85%; keep the scrolled pill near-solid. */
+  .dark .nav[data-scrolled="true"] {
+    background: color-mix(in srgb, var(--tile) 94%, transparent);
+    backdrop-filter: blur(24px) saturate(1.4);
+  }
+
   .nav-link {
     border-radius: 999px;
     padding: 0.4rem 0.8rem;
