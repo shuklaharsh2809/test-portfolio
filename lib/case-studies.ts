@@ -16,6 +16,8 @@ export type CaseStudy = {
   title: string;
   /** Meta description and opening summary. */
   summary: string;
+  /** Last time the case study's content changed (YYYY-MM-DD). Used in the sitemap and structured data. */
+  updatedAt: string;
   context: readonly string[];
   myPart: readonly string[];
   challenges: readonly CaseStudyChallenge[];
@@ -26,6 +28,7 @@ export type CaseStudy = {
 export const caseStudies: readonly CaseStudy[] = [
   {
     slug: "onekey",
+    updatedAt: "2026-11-26",
     title: "OneKey Notes: an AI voice-notes app, from architecture to the App Store",
     summary:
       "How the Appeneure team built OneKey Notes, an AI voice-notes app with 1,500+ users and a 5.0★ App Store rating, and the parts I worked on, from architecture to release.",
@@ -77,6 +80,7 @@ export const caseStudies: readonly CaseStudy[] = [
   },
   {
     slug: "goodhuman",
+    updatedAt: "2026-11-26",
     title: "GoodHuman: feature and performance work on a production NDIS platform",
     summary:
       "Delivering features and performance improvements with the Appeneure team on GoodHuman, an NDIS workforce platform used by thousands in Australia, on a twice-weekly release cycle.",

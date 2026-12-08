@@ -43,6 +43,7 @@ export default async function CaseStudyPage({ params }: { params: Promise<{ slug
     "@type": "Article",
     headline: study.title,
     description: study.summary,
+    dateModified: study.updatedAt,
     author: { "@type": "Person", name: profile.name, url: SITE_URL },
     url: `${SITE_URL}/work/${study.slug}`,
     about: { "@type": "MobileApplication", name: project.name, operatingSystem: "iOS, Android" },
