@@ -242,6 +242,16 @@ export default async function Home() {
               1,500<span className="text-accent">+</span>
             </p>
             <p className="text-sm text-muted">users on an AI app I work on at Appeneure.</p>
+            <div className="stat-foot">
+              <span className="inline-flex items-center gap-1.5">
+                <TechIcon icon={siApple} className="size-3.5" mono />
+                App Store
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <TechIcon icon={siGoogleplay} className="size-3.5" mono />
+                Google Play
+              </span>
+            </div>
           </div>
 
           <div className="tile glow-card stat-tile">
@@ -251,6 +261,10 @@ export default async function Home() {
               <span className="ml-1 text-2xl text-muted">yrs</span>
             </p>
             <p className="text-sm text-muted">shipping production web &amp; mobile apps.</p>
+            <div className="stat-foot">
+              <span>{experience.company.replace(/ Pvt\. Ltd\.$/, "")}</span>
+              <span className="font-mono text-xs">since {experience.period.split(" — ")[0]}</span>
+            </div>
           </div>
 
           <div className="tile glow-card stat-tile">
