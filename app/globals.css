@@ -215,6 +215,14 @@
     background: color-mix(in srgb, var(--tile) 85%, transparent);
   }
 
+  /* With the full link row shown (lg+), the contents need ~817px, so 50rem would push the
+     Résumé button out of the pill. Keep the full width there; the shrink only applies on smaller screens. */
+  @media (min-width: 64rem) {
+    .nav[data-scrolled="true"] {
+      max-width: 52rem;
+    }
+  }
+
   /* On a dark page, bright screenshots and text show through 85%; keep the scrolled pill near-solid. */
   .dark .nav[data-scrolled="true"] {
     background: color-mix(in srgb, var(--tile) 94%, transparent);
