@@ -1,0 +1,138 @@
+---
+title: 'Next.js December 15 Security Release: How to Prepare Now'
+summary: >-
+  The Next.js security release on December 15 fixes 8 high-severity bugs, and the patch lands on 16.5.x. How to check your version and upgrade before it ships.
+publishedAt: 2026-12-09
+draft: false
+tags:
+  - Next.js
+  - Security
+  - Web
+  - React
+cover: /blog/nextjs-december-2026-security-release/cover.jpg
+---
+**Next.js will ship a security release on Tuesday, December 15, 2026, fixing eight high, one medium and one low severity vulnerabilities. Within Next.js 16, the fixes land on the 16.5.x line.** If your app is on 16.4 or older today, upgrade to 16.5 this week, so that on the 15th you only need a patch bump, not a minor upgrade under time pressure.
+
+That's the whole recommendation. The rest of this post covers what was announced, which versions will be patched, how to find the version you actually run, and what I found when I checked this site: it was on Next.js 16.2.9, affected by 25 published advisories.
+
+![Timeline of the Next.js December security release: advance notice on December 1, Next.js 16.5.0 on December 2, 16.5.1 on December 7, upgrade to 16.5.x now, and advisories and patches for 8 high, 1 medium and 1 low severity vulnerabilities on December 15](/blog/nextjs-december-2026-security-release/timeline.jpg)
+
+## What has Next.js announced?
+
+The [advance notice](https://nextjs.org/blog/upcoming-nextjs-security-release-december-2026) went up on December 1. The key points:
+
+| | |
+| --- | --- |
+| Release date | Tuesday, December 15, 2026 |
+| Next.js vulnerabilities | 8 high, 1 medium, 1 low |
+| Also included | 1 medium in Vercel's Next.js integration |
+| Patched line | 16.5.x ("in line with our established release process") |
+| Details | Full advisories with impact, affected versions and upgrade steps, published with the release |
+| Notice period | Two weeks instead of the usual one, to leave time to test the 16.5 upgrade |
+
+The notice doesn't name the bugs, and that's deliberate: the details go public when the patches do. So there's nothing to check your code against yet. What you can do now is make the upgrade on the 15th as small as possible.
+
+## Which Next.js versions will get the fix?
+
+Within Next.js 16, the notice says only 16.5.x. 16.5.0 shipped on December 2 and [16.5.1](https://www.npmjs.com/package/next?activeTab=versions) on December 7, which is the current `latest` on npm. The notice says nothing about a 16.4.x patch, so don't count on one.
+
+For older majors, the [support policy](https://nextjs.org/support-policy) is the guide:
+
+- **Next.js 16** is in Active LTS and gets security patches on its latest minor.
+- **Next.js 15** is in Maintenance LTS. The policy says Vercel will keep publishing security releases for 15 until January 31, 2027. The December notice doesn't mention 15, but the [November release](https://nextjs.org/blog/november-2026-security-release) shipped `15.5.29` alongside `16.4.5`. I'd expect a 15.5.x patch, but confirm it in the advisories on the 15th.
+- **Next.js 14 and older** are unsupported. The policy says Vercel may patch versions outside LTS "in rare circumstances", but you shouldn't plan around that.
+
+## Step 1: find the version you actually run
+
+The `next` entry in `package.json` is a range, not the version that's deployed. This site's said `"next": "^16.0.11"`, but the lockfile had pinned `16.2.9`, three minors behind. Ask your package manager for the resolved version:
+
+```bash
+npm ls next
+pnpm why next
+yarn why next
+```
+
+Then check that version against published advisories. GitHub's advisory database has a public API that takes a package and version:
+
+```bash
+gh api "/advisories?ecosystem=npm&affects=next@16.2.9&per_page=100" \
+  --jq '.[] | "\(.severity)\t\(.ghsa_id)\t\(.summary)"'
+```
+
+`npm audit` and `pnpm audit` do the same from your lockfile. From Next.js 16.4, `next dev` and `next build` also warn when the installed version has a known vulnerability. I found the message in the 16.5.1 source: "Installed Next.js version … is affected by a known security vulnerability." Apps on older versions get no warning, though, and they're the ones that need it most.
+
+## What I found on my own site
+
+Running that query for `next@16.2.9` returned **25 advisories: 5 critical, 6 high, 13 medium and 1 low**, published between July and November 2026. The same query for `16.5.1`, `16.4.6` and `15.5.29` returned none.
+
+Most of them depend on features you may not use. One critical advisory, [GHSA-vcvr-r3jv-pc5j](https://github.com/advisories/GHSA-vcvr-r3jv-pc5j), is remote code execution in the Node.js `ImageResponse` from `next/og`, which this site uses for its Open Graph image. The advisory says you're only affected if you pass attacker-controlled values into the SVG content, attributes or styles. My image takes no input at all, so I wasn't exposed. I only knew that after reading the advisory, though, and checking 25 of them one by one isn't a good use of anyone's time. Upgrading is quicker.
+
+The advisories cluster around a few areas, which is useful for knowing where your exposure might be:
+
+- **Image Optimization** (`next/image`): SSRF, denial of service, and remote code execution when SVG or AVIF files are processed.
+- **Server Actions**: denial of service, SSRF on custom servers, and exposed internal endpoints.
+- **Caching** (`use cache`, ISR, SSG): cross-user cache disclosure and cache poisoning, several of them only when self-hosted.
+- **Middleware and Proxy**: one bypass in App Router apps using Turbopack with a single locale.
+
+## Step 2: upgrade to 16.5 this week
+
+The upgrade itself was quick for this site:
+
+```bash
+pnpm add next@16.5.1 eslint-config-next@16.5.1
+pnpm lint && pnpm build
+```
+
+Lint passed, the build generated all 56 pages, and I didn't change a line of app code. The release post also offers `npx next@canary upgrade --agent=latest`, which hands the upgrade to a coding agent. If you use it, [review the diff](/blog/how-to-review-ai-generated-code) like any other PR.
+
+Two behavior changes in 16.5 can break a build. I covered both in [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new):
+
+- `next build` stops early if `NODE_ENV=development` is set, so check Dockerfiles and CI environment settings.
+- `next dev` writes managed blocks into `AGENTS.md`. Set `agentRules: false` if you don't want that.
+
+If you're coming from 16.3 or earlier, also read the [Next.js 16.4 notes](/blog/nextjs-16-4-cache-components-guide), since you're skipping a minor.
+
+## Step 3: be ready to patch on December 15
+
+With 16.5.x deployed, the day itself is short. This is the list I'm following:
+
+1. **Read the advisories when they're published.** Next.js puts them on its blog and in [GitHub security advisories](https://github.com/vercel/next.js/security/advisories). Note which features they involve and whether self-hosting matters.
+2. **Bump to the patched 16.5.x.** Install the exact version, then confirm it with `pnpm why next` and redeploy.
+3. **Don't leave it to automation.** Dependabot or Renovate will open the PR, but someone still has to merge and deploy it.
+4. **Check every app.** Old preview projects, marketing sites and internal tools are usually the ones that get missed.
+
+## Does hosting on Vercel protect you?
+
+Don't rely on it. The notice doesn't promise any platform-level protection. Next.js has said its advance notices give hosting providers time to prepare before details go public, but one of the eleven fixes is in Vercel's own Next.js integration, so the platform is part of the patch too.
+
+If you self-host with `next start`, no hosting provider sits in front of your app. Several past advisories only affected self-hosted setups, especially the caching ones. Plan to patch on the day.
+
+## Why are there so many Next.js advisories?
+
+Next.js published [6 advisories in 2024, 14 in 2025 and 51 in 2026](https://nextjs.org/blog/how-were-using-ai-to-make-nextjs-more-secure) as of mid-November. The team's explanation is that AI tools made old bugs cheaper to find: 70% of this year's vulnerabilities were in code at least a year old. They've moved to roughly monthly security releases announced in advance, plus AI security review on every PR. Expect this cadence to continue and plan for it. Staying on the current minor is what makes it manageable.
+
+If you're upgrading Next.js anyway, check your Node.js version too. Late November's [Node2Shell bug](/blog/node2shell-nodejs-brotli-cve-2026-111497) is in Node.js itself, so upgrading Next.js doesn't fix it.
+
+I'll update this post on December 15 with the advisory IDs and the patched versions.
+
+## FAQ
+
+### When is the Next.js December 2026 security release?
+
+Tuesday, December 15, 2026. Next.js announced it on December 1 with two weeks of notice instead of the usual one, to give teams time to upgrade to 16.5 first.
+
+### How many vulnerabilities does the December Next.js release fix?
+
+Eight high, one medium and one low severity vulnerability in Next.js, plus one medium severity vulnerability in Vercel's Next.js integration. The details are published with the release.
+
+### Will Next.js 16.4 get a security patch in December?
+
+The announcement only names the 16.5.x line. Upgrade to 16.5.1 (the current latest) now, so that the December fix is a patch bump.
+
+### How do I check if my Next.js version is vulnerable?
+
+Find the installed version with `npm ls next` or `pnpm why next`, then run `npm audit` or query GitHub's advisory API with `affects=next@<version>`. Next.js 16.4 and later also warn in `next dev` and `next build`.
+
+### Is Next.js 15 still getting security fixes?
+
+Yes. Next.js 15 is in Maintenance LTS, and the support policy says security releases continue until January 31, 2027. The November 2026 release patched it as 15.5.29.
