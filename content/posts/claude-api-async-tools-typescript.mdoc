@@ -1,0 +1,253 @@
+---
+title: 'Async Tools in the Claude API: A TypeScript Guide'
+summary: >-
+  Claude API async tools let your agent keep working while a slow tool runs. How running results, the wait tool and late results work, with a TypeScript loop.
+publishedAt: 2026-12-10
+draft: false
+tags:
+  - AI Agents
+  - TypeScript
+  - AI
+  - Claude
+cover: /blog/claude-api-async-tools-typescript/cover.jpg
+---
+**Async tools, released on the Claude Messages API on December 9, 2026, let your app answer a slow tool call right away with a `tool_result` whose `status` is `"running"`, then send the real result minutes later.** Meanwhile, Claude can call other tools, tell the user what's happening and answer their next message. You declare a new `wait` tool so Claude has a way to pause, and your app does all the waiting.
+
+Before this, a slow tool froze the whole conversation. If an agent started a four-minute test run, Claude couldn't do anything else until it finished, not even use results from quicker tools it called at the same time. This post explains how the feature works and walks through a TypeScript loop built on it.
+
+![How an async tool call runs: Claude calls run_tests; your app starts the job and answers with status running; Claude keeps going with other tools and replies, then calls wait; your app holds the wait call until the job finishes; then sends a late, final tool_result for the same call](/blog/claude-api-async-tools-typescript/async-flow.jpg)
+
+*Sources: the [release notes](https://platform.claude.com/docs/en/release-notes/overview) and the [async tools docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools). I type-checked all the code below against `@anthropic-ai/sdk` 1.19.0, published the same day, but I haven't run it against the live API yet.*
+
+## How do async tools work?
+
+There are three new pieces:
+
+1. **A running result.** Instead of the tool's output, you answer the call with `status: "running"` and a short note like "Started job 12. Still running." The call stays open.
+2. **The wait tool.** You add `{ type: "wait_20261101", name: "wait" }` to `tools`. When Claude has nothing else to do until a result arrives, it calls `wait`. Your app answers that call, and it can hold it first.
+3. **A late result.** When the job finishes, you send another `tool_result` with the same `tool_use_id`. If it has no `status`, it's final and closes the call. A late result with `status: "running"` is a progress update.
+
+The important design point: **the API keeps no connection open, runs no timer and doesn't track which calls are running.** It reads each call's state from the conversation you send. Your app runs the jobs, remembers which ones are open, decides how long to wait and sends the results.
+
+| `status` | Meaning |
+| --- | --- |
+| `"running"` | Still going; more results will follow |
+| `"completed"` (or no `status`) | Final result; the call is closed |
+| `"failed"` | Final, with an error (same as `is_error: true`) |
+
+## Which models and platforms support async tools?
+
+On the Claude API they work with Claude Fable 5.2, 5.1 and 5, Mythos 5.2, 5.1 and 5, Opus 5.5, 5 and 4.8, Sonnet 5.5 and 5, and Haiku 5.5. They're also on Amazon Bedrock, Google Cloud and Microsoft Foundry, with slightly different model lists per platform. To check a model in code, read `capabilities.async_tools.supported` from the Models API.
+
+Two limits to know:
+
+- **Only your own custom tools can be async.** Server tools, MCP connector tools and Anthropic-schema tools like bash or the text editor can't. If your agent runs slow commands through bash, give it a dedicated custom tool for them.
+- **The SDK's tool runner doesn't support async tools**, so you write the loop yourself.
+
+## Step 1: declare the wait tool on the first request
+
+```ts
+import Anthropic from "@anthropic-ai/sdk";
+
+type ToolResult = Anthropic.ToolResultBlockParam;
+
+const client = new Anthropic({ maxRetries: 10 });
+const MAX_WAIT_SECONDS = 600; // longest single wait we allow
+const MAX_IDLE_SECONDS = 1800; // longest we wait after Claude ends its turn
+
+const tools: Anthropic.ToolUnion[] = [
+  {
+    name: "run_tests",
+    description: "Run the test suite of one package. A run takes minutes.",
+    input_schema: {
+      type: "object",
+      properties: { package: { type: "string" } },
+      required: ["package"],
+    },
+  },
+  {
+    name: "list_packages",
+    description: "List the packages in the repository.",
+    input_schema: { type: "object", properties: {} },
+  },
+  { type: "wait_20261101", name: "wait", max_wait_seconds: MAX_WAIT_SECONDS },
+];
+```
+
+Add the wait tool from the first request onward, even if you don't expect a slow call. Adding it later changes `tools`, which invalidates the [prompt cache](https://platform.claude.com/docs/en/agents-and-tools/tool-use/async-tools-with-other-features). Any request whose history contains a running or late result must include it. `max_wait_seconds` is passed to Claude, but the API doesn't enforce it, so your loop applies the limit. The `maxRetries: 10` (the default is 2) follows Anthropic's tutorial: a short API overload shouldn't end a loop while jobs are running.
+
+## Step 2: start the job and answer with a running result
+
+```ts
+const running = new Map<string, Promise<void>>();
+const finished: ToolResult[] = [];
+
+function startTests(id: string, input: unknown): ToolResult {
+  const pkg = (input as { package?: unknown }).package;
+  if (typeof pkg !== "string") {
+    return { type: "tool_result", tool_use_id: id, content: "Missing input: package", status: "failed" };
+  }
+  const job = runTestsSlowly(pkg) // your real test runner
+    .then(
+      (output): ToolResult => ({ type: "tool_result", tool_use_id: id, content: output }),
+      (error): ToolResult => ({ type: "tool_result", tool_use_id: id, content: `${pkg}: ${String(error)}`, status: "failed" }),
+    )
+    .then((result) => {
+      running.delete(id);
+      finished.push(result);
+    });
+  running.set(id, job);
+  // Short, clearly "not done yet", and names the work
+  return { type: "tool_result", tool_use_id: id, content: `Started the tests of ${pkg}. Still running.`, status: "running" };
+}
+
+async function waitForResult(seconds: number) {
+  if (finished.length > 0 || running.size === 0) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => (timer = setTimeout(resolve, seconds * 1000)));
+  await Promise.race([...running.values(), timeout]);
+  clearTimeout(timer);
+}
+```
+
+Keep the running result short and obviously unfinished. The docs warn that content which reads like an outcome can make Claude treat the call as done. Include an identifier such as a package name or job ID. Claude needs it if you have a tool to cancel the job, and it helps match late results when several jobs run at once.
+
+Nothing in a tool's definition marks it as async. You decide per call: always for a slow tool, only if it hasn't finished within a few seconds, or based on an input like `run_in_background`.
+
+## Step 3: keep the history valid
+
+Two rules shape how results go into `messages`. **Two results for the same call need a response from Claude between them**, and **one message carries at most one result per call.** The API merges consecutive `user` messages, so sending a second `user` message doesn't count as separating them. Claude can also return an empty response, which you leave out. These two helpers, adapted from Anthropic's tutorial, handle both cases:
+
+```ts
+const messages: Anthropic.MessageParam[] = [
+  { role: "user", content: "Run the tests of the api package and tell me what failed." },
+];
+const lastResults = new Map<string, ToolResult>();
+
+function addResponse(content: Anthropic.ContentBlock[]) {
+  if (content.length === 0) return; // leave empty responses out
+  messages.push({ role: "assistant", content });
+  lastResults.clear();
+}
+
+function addResults(results: ToolResult[]) {
+  if (lastResults.size > 0) messages.pop(); // no response since: rebuild that message
+  for (const r of results) lastResults.set(r.tool_use_id, r);
+  messages.push({ role: "user", content: [...lastResults.values()] });
+}
+```
+
+## Step 4: the loop
+
+```ts
+async function runLoop() {
+  while (true) {
+    const response = await client.messages.create({ model: "claude-opus-5-5", max_tokens: 4096, tools, messages });
+    for (const block of response.content) if (block.type === "text") console.log(block.text);
+    if (response.stop_reason !== "tool_use" && response.stop_reason !== "end_turn") return;
+
+    const calls = response.content.filter((b) => b.type === "tool_use");
+
+    // Claude ended its turn. If work is still running, that's not the end.
+    if (calls.length === 0) {
+      addResponse(response.content);
+      await waitForResult(MAX_IDLE_SECONDS);
+      const late = finished.splice(0);
+      if (late.length === 0) return;
+      addResults(late);
+      continue;
+    }
+
+    // Hold a wait call only when it's the only call in the response
+    const holdStart = Date.now();
+    if (calls.every((c) => c.name === "wait")) {
+      let limit = MAX_WAIT_SECONDS;
+      for (const c of calls) {
+        const { timeout_seconds } = c.input as { timeout_seconds?: number };
+        if (typeof timeout_seconds === "number") limit = Math.min(limit, timeout_seconds);
+      }
+      await waitForResult(limit);
+    }
+    const held = Math.floor((Date.now() - holdStart) / 1000);
+
+    const late = finished.splice(0);
+    const results: ToolResult[] = [];
+    for (const call of calls) {
+      if (call.name === "run_tests") results.push(startTests(call.id, call.input));
+      else if (call.name === "list_packages") results.push({ type: "tool_result", tool_use_id: call.id, content: "api, web" });
+      else if (call.name !== "wait")
+        results.push({ type: "tool_result", tool_use_id: call.id, content: `Unknown tool: ${call.name}`, status: "failed" });
+    }
+
+    const waitAnswer =
+      late.length > 0 ? "A result arrived."
+      : running.size > 0 ? `No news. The wait ended after ${held} seconds.`
+      : "No call is running.";
+    for (const call of calls) {
+      if (call.name === "wait") results.push({ type: "tool_result", tool_use_id: call.id, content: waitAnswer });
+    }
+
+    addResponse(response.content);
+    addResults([...results, ...late]); // late results go in the same message
+  }
+}
+
+await runLoop();
+```
+
+Three things here aren't obvious from the API surface alone:
+
+- **`end_turn` doesn't mean done.** Claude may end its turn to update the user while the tests run. A loop that stops on `end_turn`, as most tool loops do, never sends the result. Keep going until nothing is running.
+- **Don't hold a wait call that sits next to another tool call.** You answer every call in a response in one message, so holding the wait would delay the other tool's first result.
+- **The wait answers use Anthropic's suggested wording** ("A result arrived.", "No news…", "No call is running."). The API doesn't check them, but they tell Claude how the wait ended.
+
+For production, add what the docs' full tutorial does: when the loop exits for any reason, stop the running jobs and close each call with a `failed` result. That keeps a saved conversation valid if you resume it later. And make a repeat call safe: Claude occasionally calls the same tool again instead of using the late result. If a second run costs money or changes something, return the job that's already running. That's the same idempotency idea as in [retrying AI agent tool calls safely](/blog/ai-agent-tool-call-retries-idempotency).
+
+## Does async make prompt injection worse?
+
+It can. A result can now arrive long after its call, so text inside some *other* tool's output (an email, a ticket, a build log) can look like the result Claude is waiting for. Anthropic's [safety page](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-async-tool-output-safely) is direct about it: the API can't prevent this, and Claude sometimes treats such text as the real result.
+
+The fix is the one I argued for in [prompt injection and AI agent tool security](/blog/prompt-injection-ai-agents-tool-security): enforce risky steps in your own code, not in the model's reading of a result.
+
+```ts
+const approvals = new Map<string, { approvedBy: string }>(); // filled by your approval system only
+
+export function deployRelease(id: string, input: unknown): ToolResult {
+  const { releaseId } = input as { releaseId?: unknown };
+  if (typeof releaseId !== "string" || !approvals.has(releaseId)) {
+    return { type: "tool_result", tool_use_id: id, content: "No recorded approval for this release.", status: "failed" };
+  }
+  // ...look up the release's artifact and target from your own records, then deploy
+  return { type: "tool_result", tool_use_id: id, content: `Deploying ${releaseId}.`, status: "running" };
+}
+```
+
+Take only an ID from Claude, look up everything else in your own records, and refuse without a recorded approval. Also, a `user` message that contains only late results wasn't written by the user, so never treat Claude's next action as approved because of it. Escape `<` and `>` in third-party text you pass through.
+
+## When should you use async tools?
+
+Use them for tools that take minutes: test runs, builds, deploys, data exports, video or audio processing. Long audio processing, like the pipeline in [transcribing long audio faster](/blog/transcribe-long-audio-faster-openai-api), is a natural fit. For tools that return in a few seconds, keep ordinary results. A late result usually costs an extra request and response, so async only pays off when the wait is long.
+
+If you don't want to own this loop, Anthropic launched the same feature in beta for Claude Managed Agents, where you turn it on with `async_tools: { type: "enabled" }` on the session and Anthropic runs the loop.
+
+## FAQ
+
+### What are async tools in the Claude API?
+
+A way to answer a slow custom tool call immediately with a `tool_result` whose `status` is `"running"`, let Claude keep working, and send the real result later with the same `tool_use_id`. They launched on the Messages API on December 9, 2026.
+
+### What is the wait_20261101 tool?
+
+A tool you declare with `{ type: "wait_20261101", name: "wait" }`. Claude calls it when it has nothing to do until a result arrives. Your app answers it, optionally after holding it until a job finishes. The API doesn't enforce `max_wait_seconds`; your app does.
+
+### Can I use async tools with the Anthropic SDK tool runner?
+
+No. The tool runner doesn't support async tools, so you write the loop yourself. Anthropic's docs include a complete tutorial in several languages, including TypeScript.
+
+### Which tools can be async?
+
+Only custom tools you define. Server tools, MCP connector tools, Anthropic-schema tools such as bash and the text editor, the wait tool, and calls made by Claude's code through programmatic tool calling can't be async.
+
+### Do async tools break prompt caching?
+
+Usually not, because late results are appended at the end. The cache is invalidated if you add the wait tool mid-conversation, after empty responses you leave out, or when a single wait outlasts the cache's lifetime.
