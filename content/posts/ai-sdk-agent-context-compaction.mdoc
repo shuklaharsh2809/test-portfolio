@@ -1,0 +1,245 @@
+---
+title: 'AI SDK 7.1: Compact Agent History Without Breaking Tool Calls'
+seoTitle: 'AI SDK 7.1: Compact Agent History Safely'
+summary: >-
+  AI SDK 7.1.3 adds helpers to compact agent history: mapToolResults, splitMessages, summary messages and validateModelMessages. A runnable demo with output.
+publishedAt: 2026-12-10
+draft: false
+tags:
+  - AI Agents
+  - TypeScript
+  - AI
+  - Next.js
+cover: /blog/ai-sdk-agent-context-compaction/cover.jpg
+---
+**Vercel's AI SDK `ai@7.1.3`, released December 9, 2026, adds helpers for compacting an agent's message history without breaking tool calls.** Use `mapToolResults` to shrink old tool outputs, `splitMessages` to cut history only at safe boundaries, summary messages to replace the older part, `validateModelMessages` to check the result before you send it, and `tokenUsage()` to decide when to compact.
+
+Long-running agents hit the same wall: the history grows with every tool call until it's slow, expensive or over the context limit. The obvious fix, slicing off old messages, can separate a tool call from its result, and the provider rejects that request. Until now everyone wrote their own fragile trimming code. This post shows the new helpers on a realistic history, with real output from running it.
+
+![Compacting agent history with AI SDK 7.1: mapToolResults shrinks old tool outputs, extractSummary pulls out the previous summary, splitMessages partitions history into system, custom, older and recent along exchange boundaries, createSummaryMessage replaces the older part, and validateModelMessages checks pairing before sending; run it in prepareStep when the last request's input tokens cross a threshold](/blog/ai-sdk-agent-context-compaction/compaction-flow.jpg)
+
+*I installed `ai@7.1.4` (7.1.3 added the helpers and 7.1.4 is a patch on top), read the type definitions, type-checked everything with `tsc --strict`, and ran the demo below with Node 24. The demo needs no API key. The `prepareStep` integration at the end calls a model, so that part is type-checked only.*
+
+## What's new in AI SDK 7.1.3?
+
+From the [7.1.3 release notes](https://github.com/vercel/ai/releases/tag/ai%407.1.3):
+
+| Helper | What it does |
+| --- | --- |
+| `mapToolResults` | Rewrites tool result outputs in place (truncate, redact, swap for a storage reference) without removing any tool exchange |
+| `groupMessageExchanges` | Groups messages into atomic units, so a tool call always stays with its results |
+| `splitMessages` | Splits history into `system`, `custom`, `older` and `recent` along those units |
+| `createSummaryMessage`, `markSummaryMessage`, `isSummaryMessage`, `extractSummary` | Mark and find compaction summaries via a new `summary` field on messages |
+| `validateModelMessages` | Checks a rewritten history for broken tool and approval pairing, and for lost pending calls |
+| `tokenUsage()` | Adds up the token usage providers actually report, across steps and calls |
+
+The type definitions say the `summary` flag is "never forwarded to model providers or AI Gateway", so marking a message costs nothing.
+
+## The demo: a support agent with 30 KB of logs
+
+The history is a support agent that ran six log searches. Each tool result is about 5 KB, which is typical when a tool returns raw logs or search results:
+
+```ts
+import {
+  createSummaryMessage, extractSummary, groupMessageExchanges, mapToolResults,
+  splitMessages, tokenUsage, validateModelMessages, type ModelMessage,
+} from "ai";
+
+const bigLog = (n: number) => `log line ${n}\n`.repeat(400); // ~5 KB per result
+const history: ModelMessage[] = [
+  { role: "system", content: "You are a support agent. Use searchLogs to investigate." },
+  { role: "user", content: "Why are checkout requests failing since 09:00?" },
+];
+for (let i = 1; i <= 6; i++) {
+  history.push(
+    {
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: `call_${i}`, toolName: "searchLogs", input: { query: `checkout errors page ${i}` } }],
+    },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", toolCallId: `call_${i}`, toolName: "searchLogs", output: { type: "text", value: bigLog(i) } }],
+    },
+  );
+}
+history.push({ role: "assistant", content: "The errors start at 09:02 with a payment provider timeout." });
+history.push({ role: "user", content: "Which customers were affected?" });
+
+console.log(groupMessageExchanges(history).map((e) => e.kind).join(", "));
+```
+
+```text
+history: 16 messages, 30769 chars
+exchanges: system, user, tool-exchange, tool-exchange, tool-exchange, tool-exchange, tool-exchange, tool-exchange, assistant, user
+```
+
+`groupMessageExchanges` treats each call and its result as one `tool-exchange`. That's the unit every other helper respects.
+
+## Why does slicing message history break agents?
+
+Here's the naive trim: keep the system prompt and the last five messages.
+
+```ts
+const naive = [history[0], ...history.slice(-5)];
+const check = validateModelMessages({ messages: naive });
+if (!check.valid) for (const issue of check.issues) console.log(`${issue.code}: ${issue.message}`);
+```
+
+```text
+naive slice valid? false
+  orphaned-tool-result: Tool result "call_5" at message index 1 has no matching preceding tool call.
+```
+
+The slice cut between `call_5` and its result. Providers reject a tool result without its call, so this agent would fail at exactly the moment its history got long. Whether a fixed-size slice breaks depends on where the boundary happens to land, so it's the kind of bug that passes testing and fails in production. With a slice of six it happened to land cleanly; with five it didn't.
+
+`validateModelMessages` returns issues instead of throwing, with codes like `orphaned-tool-result`, `missing-tool-result`, `duplicate-tool-call` and `pending-tool-call-changed`. That makes it a cheap check to run on any history you've rewritten.
+
+## Step 1: shrink old tool outputs with mapToolResults
+
+Often you don't need to drop anything. The old tool outputs are what's large, and the model rarely needs them word for word after a few turns:
+
+```ts
+const trimmed = mapToolResults(history, ({ output, exchangesFromEnd }) => {
+  if (exchangesFromEnd < 2 || output.type !== "text") return; // keep the 2 latest as-is
+  return { type: "text", value: `[searchLogs output removed: ${output.value.length} chars]` };
+});
+```
+
+```text
+after mapToolResults: 11725 chars, valid? true
+```
+
+That's 62% smaller, and every call/result pair is still there. `exchangesFromEnd` counts back from the latest tool exchange, so "keep the last N in full" is one comparison. Returning `undefined` leaves a result untouched. In a real app, instead of a placeholder you could save the output to storage and leave a reference the agent can fetch again with a tool.
+
+## Step 2: split and summarize the older history
+
+When trimming isn't enough, replace the older part of the conversation with a summary:
+
+```ts
+const { system, custom, older, recent } = splitMessages({ messages: trimmed, keepRecentExchanges: 4 });
+
+const summaryText = await summarize(older); // a model call in a real app
+const compacted = [...system, ...custom, createSummaryMessage(summaryText), ...recent];
+
+const check = validateModelMessages({ messages: compacted, previousMessages: history });
+```
+
+```text
+split: system=1 custom=0 older=9 recent=6
+compacted: 8 messages, 10508 chars, valid? true
+```
+
+A few details from the types:
+
+- `splitMessages` always cuts on exchange boundaries. With `keepCurrentTurn` (on by default), it keeps the whole current user turn in `recent`, even if that's more than you asked for.
+- `custom` holds leading messages with provider-native compaction items, such as OpenAI's or Anthropic's, which have to stay ahead of a text summary.
+- Instead of `keepRecentExchanges`, you can pass `maxRecentTokens` with your own `countTokens` function to size `recent` by tokens.
+- Passing `previousMessages` to `validateModelMessages` also checks that you didn't drop a tool call that's still waiting for a result, or reopen one that was finished.
+
+On the next round, `extractSummary` finds the previous summary so you can fold it into the new one instead of stacking summaries:
+
+```text
+previous summary at index 1: "Summary of 9 earlier messages: searched checkout logs, erro...
+```
+
+## Step 3: decide when to compact with tokenUsage
+
+Compacting too often wastes model calls and breaks prompt caching. Compacting too late means a failed request. `tokenUsage()` records the input tokens the provider actually reported on each request, which is a better trigger than estimating:
+
+```text
+last request input: 2100, totals: {"inputTokens":11300,"outputTokens":550,"totalTokens":11850,"cachedInputTokens":1800,"cacheWriteTokens":0,"reasoningTokens":0}
+```
+
+(In the demo I recorded two made-up usage objects, since it doesn't call a model.)
+
+## Putting it together in prepareStep
+
+`prepareStep` runs before each step of a `generateText` or `streamText` loop. It receives the messages for that step, and the messages you return carry forward. So that's where compaction goes:
+
+```ts
+import {
+  createSummaryMessage, extractSummary, generateText, mapToolResults,
+  splitMessages, tokenUsage, validateModelMessages, type ModelMessage,
+} from "ai";
+
+const MODEL = "anthropic/claude-opus-5.5"; // any AI Gateway model string
+const COMPACT_ABOVE_INPUT_TOKENS = 60_000;
+
+const usage = tokenUsage(); // the agent's own requests
+const compactionUsage = tokenUsage(); // summary calls, tracked apart
+
+async function compact(messages: ModelMessage[]): Promise<ModelMessage[]> {
+  // Shrink old tool outputs first: cheap, and keeps every call/result pair
+  const trimmed = mapToolResults(messages, ({ output, exchangesFromEnd }) => {
+    if (exchangesFromEnd < 3 || output.type !== "text" || output.value.length < 2_000) return;
+    return { type: "text", value: `${output.value.slice(0, 500)}\n[...truncated]` };
+  });
+
+  // Fold the previous summary (if any) and older messages into a new summary
+  const { summary: previous, messages: withoutSummary } = extractSummary(trimmed);
+  const { system, custom, older, recent } = splitMessages({ messages: withoutSummary, keepRecentExchanges: 6 });
+  if (older.length === 0) return trimmed;
+
+  const summary = await generateText({
+    model: MODEL,
+    messages: [
+      ...(previous ? [previous] : []),
+      ...older,
+      { role: "user", content: "Summarize the conversation so far: the task, facts found, decisions made, and open questions." },
+    ],
+  });
+  compactionUsage.record(summary.usage, { label: "compaction" });
+
+  const next = [...system, ...custom, createSummaryMessage(summary.text), ...recent];
+  const check = validateModelMessages({ messages: next, previousMessages: messages });
+  return check.valid ? next : trimmed; // never send a broken history
+}
+
+export async function runAgent(messages: ModelMessage[]) {
+  return generateText({
+    model: MODEL,
+    messages,
+    onStepEnd: usage.onStepEnd,
+    prepareStep: async ({ messages }) => {
+      const lastInput = usage.last?.inputTokens ?? 0;
+      if (lastInput < COMPACT_ABOVE_INPUT_TOKENS) return {};
+      return { messages: await compact(messages) };
+    },
+  });
+}
+```
+
+Two choices worth explaining:
+
+- **Two `tokenUsage()` trackers.** If the summary call recorded into the same tracker, `usage.last` would describe the summary request instead of the agent's, and the threshold check would read the wrong number.
+- **Fall back to the trimmed history if validation fails.** A slightly longer history is better than one the provider will reject.
+
+Some providers also compact on their side; Anthropic's API, for example, has server-side compaction. If you use one, `splitMessages` keeps its compaction items in `custom`, ahead of your text summary.
+
+## When should you compact agent history?
+
+Compact when the agent's input tokens approach a limit you set, well below the model's context window. Long contexts cost more, respond more slowly, and can make the model pay less attention to the original instructions. Start with `mapToolResults` alone, since it's cheap and loses little, and add summaries only when trimming isn't enough. Keep the threshold stable, too: every compaction changes the history, which invalidates prompt caching for everything after the change.
+
+The same discipline applies to tool design generally. Tools that return what the agent needs instead of raw dumps make all of this less necessary. I wrote about related agent reliability problems in [retrying AI agent tool calls safely](/blog/ai-agent-tool-call-retries-idempotency) and, from earlier today, [async tools in the Claude API](/blog/claude-api-async-tools-typescript), where long-running tools add even more messages to the history.
+
+## FAQ
+
+### What is mapToolResults in the AI SDK?
+
+A helper added in `ai@7.1.3` that rewrites tool result outputs in a `ModelMessage[]` history, for example truncating or redacting them, without removing any tool call or result. Your callback receives each result's output, tool name, and how many exchanges back from the end it is.
+
+### How do I trim AI SDK message history without breaking tool calls?
+
+Use `splitMessages` instead of `slice`. It splits history into `system`, `custom`, `older` and `recent` along atomic exchange boundaries, so a tool call is never separated from its result. Then check the result with `validateModelMessages`.
+
+### What does validateModelMessages check?
+
+That a rewritten history is well-formed: every tool result has a matching call, there are no duplicate calls or results, approvals are paired, and, when you pass `previousMessages`, that no pending tool call was dropped or changed. It returns a list of issues instead of throwing.
+
+### Where should I compact messages in an AI SDK agent?
+
+In `prepareStep`, which runs before each step of `generateText` or `streamText` and can return replacement messages that carry forward. Trigger it from `tokenUsage().last.inputTokens`, the input size the provider reported for the previous request.
+
+### Is the summary field sent to the model provider?
+
+No. According to the SDK's type definitions, the `summary` flag set by `createSummaryMessage` or `markSummaryMessage` is never forwarded to providers or the AI Gateway. The message's content is sent as a normal user message.
