@@ -1,9 +1,9 @@
 ---
-title: "React Native 0.89: What's New and What Breaks (Release Preview)"
-seoTitle: 'React Native 0.89: What''s New and What Breaks'
+title: "React Native 0.89: What's New and How to Upgrade"
 summary: >-
-  React Native 0.89 is in release candidates. The new useAppState hook, structuredClone, DevTools upgrades, and the breaking changes to check in your app now.
+  React Native 0.89 is stable: Swift Package Manager by default, native-driver layout animations, iPhone Duo support, useAppState, and what breaks on upgrade.
 publishedAt: 2026-11-29
+updatedAt: 2026-12-10
 draft: false
 tags:
   - React Native
@@ -12,23 +12,94 @@ tags:
   - Release Notes
 cover: /blog/react-native-0-89-whats-new/cover.jpg
 ---
-React Native 0.89 is scheduled for **December 7, 2026**, according to the official [release schedule](https://reactnative.dev/releases/overview). Four release candidates are already out (rc.0 on November 4, rc.3 on November 24), so the shape of the release is clear.
+**React Native 0.89 was released on December 9, 2026.** New Community CLI apps now use Swift Package Manager by default, and the Shared Animation Backend is on, so layout properties like `height` and `padding` can animate on the native driver. It also adds iPhone Duo support, a `useAppState()` hook and global `structuredClone`. For most app code it's a moderate upgrade. The work is in native dependencies, Android's new `targetSdk` 37, and a `ScrollView` padding change on iOS.
 
-This is a preview based on the release candidate notes and the `react-native@0.89.0-rc.3` package itself, where I checked the new APIs below. Details can still change before the stable release; I'll update this post when it ships.
+*Updated December 10, 2026: this post started as a preview of the release candidates. It now covers the stable release, based on the [official release post](https://reactnative.dev/blog/2026/12/09/react-native-0.89) and the `react-native@0.89.0` package. I type-checked every snippet below against its TypeScript types.*
 
-![React Native 0.89 at a glance: new useAppState hook, structuredClone and DOMException globals, Text lineBreak and wordBreak, DevTools WebSocket inspection and Suspense panel; breaking changes include removed @react-native/assets-registry, community CLI plugin in devDependencies, removed bridgeless flags, and libraries with pre-generated codegen needing regeneration](/blog/react-native-0-89-whats-new/at-a-glance.jpg)
+![React Native 0.89 at a glance: Swift Package Manager by default for new apps, Shared Animation Backend on by default, iPhone Duo support, useAppState hook, structuredClone and DOMException, DevTools upgrades; Android targetSdk 37, removed legacy APIs, and tooling changes; Expo gets 0.89 with SDK 59](/blog/react-native-0-89-whats-new/at-a-glance.jpg)
 
 ## The short version
 
-- **For most app code**, 0.89 is a small upgrade with a few nice additions, led by a `useAppState()` hook.
-- **For native code and libraries**, it continues the New Architecture cleanup: old bridgeless flags are removed, and some libraries need regenerated codegen to build.
-- **Expo users** get 0.89 through the next Expo SDK. Expo's work is already in progress ([upgrade to 0.89.0-rc.3](https://github.com/expo/expo/pull/54162)), but no SDK 59 date has been announced, so stay on SDK 58 for now (see my [SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide)).
+| Change | Who it affects |
+| --- | --- |
+| Swift Package Manager by default | New Community CLI apps; existing apps stay on CocoaPods unless they switch |
+| Shared Animation Backend on | Every app using `Animated` with `useNativeDriver: true` |
+| iPhone Duo support, `ScrollView` inset change | iOS apps with padded `ScrollView`/`FlatList` content |
+| `useAppState()`, `structuredClone`, `DOMException` | App code, as new options |
+| Android `targetSdk` 37, Kotlin API 2.1 minimum | Every Android build |
+| Removed legacy and bridge APIs | Native modules and libraries |
+| React 19.3, Metro 0.88, Hermes update | Everyone, automatically |
 
-## What's new for app developers
+**Expo users:** the release post says 0.89 "will be available as part of the Expo SDK 59 releases." An `expo@59.0.0` package appeared on npm on December 9 under the `next` tag, but Expo hasn't announced SDK 59 yet. Stay on SDK 58 for now (see my [SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide)).
+
+## What's new in React Native 0.89?
+
+### Swift Package Manager by default for new apps
+
+New apps created with the Community CLI on macOS now use [Swift Package Manager](https://reactnative.dev/blog/2026/12/09/react-native-0.89) instead of CocoaPods. It was experimental in 0.87. `init` sets it up and skips `pod install`, and `run-ios` and `build-ios` sync Swift packages before building.
+
+Existing apps aren't moved over. You stay on CocoaPods until you run `react-native spm add --deintegrate`, and you can go back with `react-native spm deinit` followed by `pod install`. To start a new app on CocoaPods, pass `--skip-spm` to `init`.
+
+My advice is to leave existing apps on CocoaPods for this upgrade. Change one thing at a time: get onto 0.89 first, then try SwiftPM on a branch once your native dependencies support it.
+
+### Layout animations on the native driver
+
+The Shared Animation Backend, introduced in 0.85, is now on by default, along with the C++ Native Animated implementation. The practical change is that `useNativeDriver: true` now works for layout properties: dimensions, position, flex, margin, padding, border width and gap. Before, you had to animate those on the JavaScript thread.
+
+```tsx
+import { useEffect } from "react";
+import { Animated, useAnimatedValue } from "react-native";
+
+export function ExpandingPanel({ open }: { open: boolean }) {
+  const height = useAnimatedValue(100);
+
+  useEffect(() => {
+    Animated.timing(height, {
+      toValue: open ? 300 : 100,
+      duration: 300,
+      useNativeDriver: true, // layout props now run on the native driver
+    }).start();
+  }, [open, height]);
+
+  return <Animated.View style={{ height, overflow: "hidden" }} />;
+}
+```
+
+The release post asks you to check your existing native-driver animations after upgrading and report regressions. Libraries that still reference `RCTNativeAnimatedModule` on iOS need an update, because that module is removed. This is the change most likely to show up visually, so walk through every animated screen before you ship. If an animation-heavy screen was dropping frames, this is worth measuring. I covered finding slow screens in [why your React Native list is slow](/blog/react-native-slow-list-flatlist-flashlist).
+
+### iPhone Duo support
+
+Two additions for the iPhone Duo's vertical bar:
+
+```tsx
+import { ScrollView, Text, View, useVerticalBarEdgeIOS } from "react-native";
+
+export function Toolbar() {
+  const edge = useVerticalBarEdgeIOS(); // "leading" | "trailing", or null
+  return (
+    <View style={{ flexDirection: edge === "leading" ? "row-reverse" : "row" }}>
+      <Text>Actions</Text>
+    </View>
+  );
+}
+
+export function Feed() {
+  return (
+    <ScrollView contentInsetAdjustmentBehavior="automatic" contentContainerStyle={{ padding: 16 }}>
+      <Text>Content</Text>
+    </ScrollView>
+  );
+}
+```
+
+- `useVerticalBarEdgeIOS()` (and `StatusBar.getVerticalBarEdgeIOS()`) tells you which side the vertical bar is on. The docs are clear that it isn't a device check: an iPhone Duo returns `null` when it isn't showing the bar, such as when unfolded in portrait.
+- `ScrollView` and `FlatList` with `contentInsetAdjustmentBehavior="automatic"` now handle cross-axis insets, including the bar, without `SafeAreaView`.
+
+The second one changes behavior: **`contentContainerStyle` padding now acts as a minimum at an active safe-area edge**, not as extra space added on top. In the `Feed` above, the 16px padding no longer stacks on top of a safe-area inset at the same edge. If your layouts relied on the two adding up, spacing near the notch and home indicator will change.
 
 ### useAppState(): app state without the boilerplate
 
-Reacting to the app coming back to the foreground (to refresh data, re-check a session, or resume a video) has always meant `AppState.addEventListener` plus cleanup in a `useEffect`. 0.89 adds a hook:
+Reacting to the app returning to the foreground (to refresh data, re-check a session or resume playback) used to mean `AppState.addEventListener` plus cleanup in a `useEffect`. Now there's a hook:
 
 ```tsx
 import { useEffect } from "react";
@@ -45,85 +116,101 @@ export function SyncStatus({ refresh }: { refresh: () => void }) {
 }
 ```
 
-It's built on React's `useSyncExternalStore`, subscribes and unsubscribes for you, and is exported in the public TypeScript types. `inactive` is iOS-only, for the moment between foreground and background.
+`inactive` is iOS-only, for the moment between foreground and background. The hook re-renders the component on every change. If you only need a side effect and don't render anything based on it, the release post recommends keeping `AppState.addEventListener`.
 
-### structuredClone and DOMException are global
+### structuredClone and DOMException
 
-`structuredClone` and `DOMException` are now available as global Web APIs, and `structuredClone` supports `ArrayBuffer`, `DataView`, typed arrays and `Error` subclasses. That's one less polyfill, and one more piece of web code that just works in React Native.
+Both are now globals. `structuredClone` keeps `Date`, `Map`, `Set`, `RegExp` and circular references, which `JSON.parse(JSON.stringify())` loses. It also handles `ArrayBuffer`, typed arrays and `Error` subclasses. Transferring values isn't supported.
 
-### Better text wrapping on Android
+```ts
+type Draft = { title: string; updatedAt: Date; tags: Set<string> };
 
-`Text` gets `lineBreak` (`"auto" | "loose" | "normal" | "strict"`) and `wordBreak` (`"normal" | "auto-phrase"`) props, matching CSS `line-break` and `word-break`, for stricter or phrase-based line breaking on Android 13+. If your app supports Japanese, Chinese or Korean, this is worth a look.
+export function snapshot(draft: Draft): Draft {
+  return structuredClone(draft); // Date and Set survive
+}
 
-### DevTools upgrades
+export async function load(signal: AbortSignal) {
+  try {
+    return await fetch("https://example.com/api", { signal });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") return null;
+    throw e;
+  }
+}
+```
 
-- The **Network panel can inspect WebSocket events**, useful for chat, live updates and anything [streaming](/blog/react-native-stream-ai-responses).
-- **React DevTools 8.0** with a new **Suspense panel**.
-- The **Performance panel** shows frame timings and screenshots by default, which makes [finding slow screens](/blog/react-native-slow-list-flatlist-flashlist) much easier.
+`Array.prototype.toSorted` and `toReversed` are also polyfilled when the engine doesn't have them.
 
-### Smaller additions
+### DevTools and Metro
 
-- `experimental_onSafeAreaInsetsChange` on `View`, reporting the part of a view covered by system UI.
-- `Array.prototype.toSorted` and `toReversed` are polyfilled when the JavaScript engine doesn't provide them.
-- Layout fixes, including quadratic layout time in wrapping flex containers with many lines.
-- C++ Native Animated is promoted to stable (`cxxNativeAnimatedEnabled`).
+- The **Performance panel** adds a Frames track and an optional Screenshots toggle.
+- The **Network panel** records WebSocket events, which helps with chat, live updates and [streaming AI responses](/blog/react-native-stream-ai-responses).
+- **React DevTools 8** adds a Suspense panel.
+- **Metro 0.88** gets the dev server ready about 2.5 to 3 times sooner on Linux and Windows (about 15% on macOS without Watchman), and uses about 95% less memory per lazy `import()`. These are the team's numbers.
+- `Text` gets `lineBreak` and `wordBreak` props, matching CSS, which is worth a look for Japanese, Chinese or Korean text.
 
-## What breaks
+## What breaks in React Native 0.89?
 
-### In JavaScript
+### Android
 
-- **`@react-native/assets-registry` is removed.** Use `AssetRegistry` from `react-native` and `@react-native/asset-utils` instead. Mostly relevant if you or a library import the registry directly.
-- **`unstable_batchedUpdates` is deprecated.** It has been a no-op since 0.86, because React batches updates automatically; just call the callback directly.
-- **`SectionList` `scrollToLocation`** now correctly accounts for section headers and sticky headers. That's a fix, but if you compensated for the old behavior with manual offsets, your scroll positions will now be off.
-- **`Image` `fadeDuration`**: an explicit `fadeDuration` on newly created images is no longer ignored.
+- **`targetSdk` is now 37.** That's the target in 0.89's template. Expect new platform behaviors on Android 17 devices, and check your Play Store target requirements.
+- The Gradle plugin's minimum Kotlin API is 2.1. The bundled Kotlin is 2.3.21.
+- **Libraries that ship pre-generated JNI codegen fail to build** until they regenerate it with 0.89's codegen. This is the one most likely to hit you through a dependency.
+- The old bridgeless flags on `DefaultNewArchitectureEntryPoint` (`bridgelessEnabled`, `fabricEnabled`, `turboModulesEnabled`, `concurrentReactEnabled`, `isConfigurationValid`) and the three-argument `load(...)` are removed.
 
-### Tooling
+### iOS
 
-- **`@react-native/community-cli-plugin` is no longer auto-detected** from `react-native`. If you use the Community CLI (not Expo CLI), add it to `devDependencies`. Community CLI 21.x is required.
-- The Babel preset turns off the `plugin-transform-destructuring` plugin, the default transform profile changes to `hermes-stable`, and the Metro minimum is now 0.87.2.
+- `RCTNativeAnimatedModule` is removed (see the animation section).
+- `bridgelessEnabled` is removed from `RCTRootViewFactoryConfiguration`, because bridgeless is always on.
+- `RCTBridgeModule.h` now has nullability annotations. A Swift override returning `[AnyHashable : Any]!` no longer compiles; return `[AnyHashable : Any]`.
+- Many legacy `RCTBridge` APIs are removed, including its initializers and `RCTModuleData`.
+- The `ScrollView` padding change described above.
 
-### In native code (Android)
+### JavaScript and tooling
 
-- **Bridgeless flags are gone.** `DefaultNewArchitectureEntryPoint.bridgelessEnabled`, `fabricEnabled`, `turboModulesEnabled`, `concurrentReactEnabled` and the old three-argument `load(...)` are removed; bridgeless is always on in the New Architecture.
-- **Libraries that ship pre-generated JNI codegen fail to build** until they regenerate it with 0.89's codegen. This is the one most likely to bite you through a dependency.
-- The Gradle plugin's minimum Kotlin API version is now 2.1.
+- **`@react-native/assets-registry` is removed.** Use `AssetRegistry` from `react-native` and `@react-native/asset-utils`.
+- **`@react-native/community-cli-plugin` must be in `devDependencies`** if you use the Community CLI. It's no longer detected automatically. Community CLI 21.x is required.
+- `TextInput`'s `blurOnSubmit` is removed (use `submitBehavior`), as is `View`'s `hasTVPreferredFocus`.
+- `unstable_batchedUpdates` is deprecated. It's been a no-op since 0.86, so call the callback directly.
+- `SectionList` `scrollToLocation` now accounts for section and sticky headers. If you offset it manually, remove that.
+- Custom Metro resolvers must pass unhandled `metro:` specifiers to `context.resolveRequest`.
 
-### In native code (iOS)
+The full list is in the [0.89.0 release notes](https://github.com/facebook/react-native/releases/tag/v0.89.0).
 
-- The deprecated `bridgelessEnabled` property and old initializers on `RCTRootViewFactoryConfiguration` are removed.
-- `RCTBridgeModule.h` now has nullability annotations. A Swift `constantsToExport` override declared as `-> [AnyHashable : Any]!` no longer compiles; declare it `-> [AnyHashable : Any]`.
-- The legacy `RCTNativeAnimatedModule` is deleted.
+## How to upgrade to React Native 0.89
 
-## How to prepare now
-
-1. **Audit your native dependencies.** For each library with native code, check whether it has a release tested against 0.89 release candidates, especially ones that ship pre-generated codegen. This is where upgrades stall.
-2. **Search your code** for the JavaScript changes:
+1. **Check your native dependencies first.** For each library with native code, look for a release that supports 0.89, especially animation libraries and any that ship pre-generated codegen. This is where upgrades stall.
+2. **Diff the template with the [Upgrade Helper](https://react-native-community.github.io/upgrade-helper/)** from your current version to 0.89.0, and apply the changes. Android's `targetSdk` and Kotlin changes are in there.
+3. **Update `package.json`**: `react-native@0.89.0`, `react@19.3.0`, and `@react-native/community-cli-plugin` at the same version as `react-native` in `devDependencies`. 0.89 requires Node.js 22.13+ or 24.3+.
+4. **Search your code** for the removed APIs:
 
    ```bash
-   grep -rnE "assets-registry|unstable_batchedUpdates|scrollToLocation" --include=*.ts --include=*.tsx src app
+   grep -rnE "assets-registry|unstable_batchedUpdates|blurOnSubmit|hasTVPreferredFocus|scrollToLocation" src app
    ```
 
-3. **Try the release candidate on a branch.** Install `react-native@0.89.0-rc.3` and use the [Upgrade Helper](https://react-native-community.github.io/upgrade-helper/) to see the template changes between your version and 0.89.
-4. **Test release builds on real devices** before shipping, and roll out in stages, as with any native upgrade ([how I ship React Native safely, twice a week](/blog/ship-react-native-app-twice-a-week)).
+5. **If you're already on SwiftPM** (from 0.87 or 0.88), run `react-native spm update` and clean the build folder once in Xcode. The release post says the first build can otherwise fail with "failed to emit precompiled module".
+6. **Test release builds on real devices.** Check animated screens, padded scroll views near the notch, and Android 17 behavior. Then roll out in stages. I described the process in [how we ship a React Native app twice a week](/blog/ship-react-native-app-twice-a-week).
 
-## What comes after 0.89
-
-The schedule lists **React Native 0.90** with a branch cut on January 4, 2027 and a release on **February 8, 2027**. Combined with a new Expo SDK roughly three times a year, a sensible plan for most apps is: Expo SDK 58 now, the next SDK (with 0.89) once your dependencies support it, and 0.90 in the spring.
+With 0.89 out, 0.86 is no longer supported. If you're two or more versions behind, upgrade one version at a time.
 
 ## FAQ
 
-### When is React Native 0.89 released?
+### When was React Native 0.89 released?
 
-The official release schedule lists December 7, 2026. Release candidates have been available since November 4.
+December 9, 2026, two days after the date on the release schedule. Release candidates had been available since November 4.
 
 ### What is new in React Native 0.89?
 
-A `useAppState()` hook, global `structuredClone` and `DOMException`, `lineBreak` and `wordBreak` props on Android `Text`, WebSocket inspection and a Suspense panel in DevTools, and layout and animation improvements.
+Swift Package Manager by default for new apps, the Shared Animation Backend on by default (layout props on the native driver), iPhone Duo support, a `useAppState()` hook, global `structuredClone` and `DOMException`, DevTools upgrades and Metro 0.88.
 
 ### What breaks in React Native 0.89?
 
-`@react-native/assets-registry` is removed, `@react-native/community-cli-plugin` must be in `devDependencies` for Community CLI projects, old bridgeless flags are removed from native APIs, and libraries with pre-generated JNI codegen must regenerate it.
+Android `targetSdk` 37 and a Kotlin 2.1 minimum, `ScrollView` content padding acting as a minimum at safe-area edges on iOS, removed legacy native APIs, the removed `@react-native/assets-registry`, and libraries with pre-generated codegen needing a rebuild.
+
+### Do existing React Native apps have to switch to Swift Package Manager?
+
+No. Only new Community CLI apps use it by default. Existing apps stay on CocoaPods until you run `react-native spm add --deintegrate`.
 
 ### Can I use React Native 0.89 with Expo?
 
-Not yet. Expo is preparing support, but use Expo SDK 58 (React Native 0.88) until the next SDK is released.
+Not yet. It's coming with Expo SDK 59, which hasn't been announced. Use SDK 58 (React Native 0.88) until then.
