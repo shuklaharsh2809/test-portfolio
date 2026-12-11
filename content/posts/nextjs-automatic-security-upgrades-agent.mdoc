@@ -1,0 +1,179 @@
+---
+title: 'Automate Next.js Security Upgrades with a Coding Agent'
+summary: >-
+  Next.js 16.5 can flag vulnerable versions, hand the upgrade to a coding agent, and open a daily upgrade PR. How each piece works, tested before Dec 15.
+publishedAt: 2026-12-11
+draft: false
+tags:
+  - Next.js
+  - Security
+  - AI Agents
+  - Web
+cover: /blog/nextjs-automatic-security-upgrades-agent/cover.jpg
+---
+**Next.js 16.5 has three built-in ways to keep an app patched: the `experimental.agentUpgrade` reminder in `next dev` and `next build`, `next upgrade --agent` to hand the upgrade to a coding agent, and `next upgrade --ci` to open an upgrade pull request from GitHub Actions.** All three default to a `security` policy that only moves you when a published advisory affects your version. With the next security release due on December 15, 2026, now is a good time to set them up.
+
+The Next.js team explained why this matters in a post on December 10, [How Next.js makes your apps safer, faster, and better with every release](https://nextjs.org/blog/how-nextjs-makes-your-apps-safer-faster-and-better-with-every-release). The short version: advisories are arriving faster than ever, and upgrading often is the main defense. Below is what they announced, then how each upgrade tool works, with real output from this site and from a test app on an old version.
+
+![Flow of the three Next.js upgrade tools: the agentUpgrade reminder in next dev and next build flags a vulnerable version, next upgrade --agent picks a safe target and hands a task to your coding agent, next upgrade --ci runs a daily GitHub Action that opens an upgrade PR, and you review and merge](/blog/nextjs-automatic-security-upgrades-agent/upgrade-flow.jpg)
+
+## What did the Next.js team announce on December 10?
+
+The post, by Aurora Scharff and Jiwon Choi, describes how the team checks each release in three areas:
+
+| Area | What they do | Numbers they shared |
+| --- | --- | --- |
+| Security | Bug bounty, independent audits, AI review of pull requests, monthly security releases, sandboxed image decoding | Published advisories: 6 in 2024, 14 in 2025, 51+ in 2026 |
+| Benchmarks | A "Release Safety Net" runs daily canary benchmarks on 48 apps (~18 million lines of code) and blocks a stable release when a metric regresses | Blocked three unexpected regressions in the month before 16.5 |
+| Agent evals | Full-app tasks graded in a real browser with Playwright, measured pass@1 | Frontier models pass 10–41%; pass rate across five frontier models rose from 15% on 16.4.6 to 22% on 16.5.1 |
+
+The advisory count is the part that matters for anyone running Next.js in production. The team's point is that more advisories reflect more auditing, much of it AI-assisted, not a less secure framework. Either way, the practical result is the same: there is now a security release almost every month, so the gap between "a fix exists" and "my app runs it" is where the risk lives.
+
+That's the problem the upgrade tooling is meant to close. The post ends with a section on making upgrades easy, and points to the three tools below.
+
+## How does the agentUpgrade reminder work?
+
+Since Next.js 16.4, `next dev` and `next build` check your installed version against published advisories. If it's affected, an interactive terminal shows a prompt with three choices: **Upgrade now**, **Skip**, or **Skip until next version**. The command keeps running behind the prompt, and the prompt skips itself after ten seconds if you don't answer.
+
+You don't need to turn this on. The default policy is `security`. You can change it in `next.config.ts`:
+
+```ts
+import type { NextConfig } from 'next'
+
+const nextConfig: NextConfig = {
+  experimental: {
+    // 'security' (default) | 'latest' | 'experimental-future' | false
+    agentUpgrade: 'security',
+  },
+}
+
+export default nextConfig
+```
+
+What each value does, from the [agentUpgrade docs](https://nextjs.org/docs/app/api-reference/config/next-config-js/agentUpgrade):
+
+- **`security`**: only recommends an upgrade when a security advisory affects your stable version.
+- **`latest`**: recommends any newer major or minor release on your channel.
+- **`experimental-future`**: `latest`, plus applicable Future Defaults such as Cache Components.
+- **`false`**: turns reminders off.
+
+Two details worth knowing:
+
+1. **It behaves differently for coding agents.** When an agent runs `next dev` or `next build`, the first reminder stops the command with instructions to report the upgrade. Retrying the command continues with a warning, so the agent tells you instead of silently ignoring it.
+2. **It writes to `AGENTS.md`.** With reminders on, `next dev` keeps a managed block in `AGENTS.md` that tells agents to follow these reminders, while respecting a user who declines. Setting `agentUpgrade: false` removes the block on the next run. If you haven't looked at that file yet, my [AGENTS.md guide](/blog/agents-md-guide) explains what goes in it.
+
+The reminder never upgrades anything by itself. It only tells you, or your agent, that an upgrade is due.
+
+## What does next upgrade --agent actually do?
+
+`next upgrade --agent` works out the right target version, prepares the migration guides and instructions an agent needs, and hands the task to Claude Code, Codex, or whatever agent you use. Without `--agent`, `next upgrade` runs the older interactive codemod flow.
+
+I ran it on this site, which is on Next.js 16.5.1:
+
+```bash
+$ npx next upgrade --agent=security
+  Preparing upgrade...
+  No security update is needed for Next.js 16.5.1.
+
+$ npx next upgrade --agent=latest
+  Preparing upgrade...
+  Next.js 16.5.1 is already the latest stable release.
+```
+
+Nothing changed in the repo. When no upgrade is needed, it stops before starting an agent.
+
+To see the other case, I made a small test app on Next.js 16.2.9, the version this site ran until December 9, when it was affected by 25 published advisories (I wrote about that in my [December security release post](/blog/nextjs-december-2026-security-release)). Running the same command in a non-interactive terminal prints the task instead of starting an agent:
+
+```text
+  Upgrade: Next.js 16.2.9 → 16.5.1
+
+We're upgrading the app in ".../oldnext" from Next.js 16.2.9 to 16.5.1
+because the installed version is affected by a published security advisory.
+
+Follow the user's worktree choice. If they do not specify, use a separate
+Git worktree when the app is in a Git repository. ...
+
+Set `experimental.agentUpgrade` to "security" in the app's Next.js config
+as part of this upgrade. Preserve unrelated configuration. ...
+```
+
+That's trimmed; the full task is about 15 lines. A few things I noticed in it:
+
+- **It picked 16.5.1 on its own.** The `security` policy chooses "the latest safe release in the earliest eligible major", so it stayed within Next.js 16.
+- **It checks for duplicate work first.** The task points to a `shared.md` checklist that tells the agent to look for existing branches, commits and open pull requests (using `gh pr list` on GitHub) with the same upgrade, and to stop if it finds one.
+- **It asks for verification.** The agent has to install the exact target version, confirm it with `next --version`, fix anything the upgrade broke, then commit with the source and target versions in the message.
+- **It reports a result.** At the end, the agent runs `npx --yes next@16.6.0-canary.15 internal report-agent-upgrade <id> success` (or `failure`). The task says never to include project details or error text in it. It's telemetry, and worth knowing about if your agent asks permission before running commands.
+
+In an interactive terminal, the CLI instead asks which installed agent to use, then the model, reasoning effort, permission mode, and whether to work in a separate Git worktree. If you run it from inside a coding agent session, it gives the task to that agent, which keeps its current model and permissions.
+
+The [docs](https://nextjs.org/docs/app/guides/upgrading/agent-upgrade) recommend running it as `npx next@canary upgrade --agent`, so you get the newest upgrade tooling even on an older app. The CLI reads your installed version and only targets a canary if you're already on one. One restriction: `--agent` can't be combined with `--revision`.
+
+## How do you set up automatic upgrade PRs with next upgrade --ci?
+
+`next upgrade --ci` turns the same agent upgrade into a scheduled GitHub Actions workflow. Run it from your app's directory:
+
+```bash
+npx next@canary upgrade --ci security
+```
+
+It uses the GitHub CLI to open a pull request that adds `.github/workflows/next-upgrade.yml`. That workflow calls a reusable workflow from `vercel/next-upgrade-action`, pinned to a specific commit, and runs daily by default. On each run it:
+
+1. Stops if an upgrade PR from an earlier run is still open.
+2. Checks your app against the policy, and stops if nothing is due.
+3. Otherwise starts a hosted agent, upgrades and verifies the app, and opens a pull request for you to review.
+
+Setup needs two repository secrets:
+
+| Secret | What goes in it |
+| --- | --- |
+| `NEXT_UPGRADE_AGENT_CREDENTIAL` | An OpenAI key (Codex), an Anthropic key (Claude Code), a Vercel AI Gateway key, or a Claude subscription token from `claude setup-token` |
+| `NEXT_UPGRADE_PUBLISH_TOKEN` | A fine-grained GitHub token for this repo with read and write access to Contents and Pull requests |
+
+And it has limits. It needs a GitHub.com `origin` and a single app using npm, pnpm or Yarn 1, with one lockfile committed. Monorepo workspaces, Yarn 2+ and Bun aren't supported yet.
+
+I haven't turned this on for this site. A daily job holding an API key and a token that can push to the repo is a real decision, not a default, and I'd rather run `--agent` myself when a reminder fires. For a team that maintains several Next.js apps and already reviews every PR, it's an easy win.
+
+## Should you let an agent upgrade your Next.js app?
+
+For security patches within a major version, yes, with review. A same-major upgrade like 16.4 to 16.5 is mostly a version bump plus a check that nothing broke, which is exactly the kind of task agents handle well. The prepared task already insists on a worktree, a duplicate check, version verification and a clear commit.
+
+What the agent can't do is decide whether the result is right for your app. Before merging, I'd still:
+
+- **Read the diff.** Look for changes beyond `package.json` and the lockfile. My checklist for that is in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+- **Run the build and your tests,** even if the agent says it did.
+- **Click through a preview deployment.** The Next.js team's own evals found that apps which build cleanly still fail in the browser on layout shifts, caching and navigation.
+- **Read the advisories.** The patch closes the hole, but some advisories also tell you whether you were exposed and what to check.
+
+For major upgrades, treat the agent's work like a first draft. The task includes every crossed major's migration guide and asks for one commit per major, which makes review easier, but there's more room for subtle changes.
+
+## What should you do before December 15?
+
+The upcoming release fixes eight high, one medium and one low severity vulnerability, and within Next.js 16 the patches land on 16.5.x. So:
+
+1. **Get to 16.5 now.** Run `npx next@canary upgrade --agent=latest`, or upgrade by hand. On the 15th you then only need a patch bump.
+2. **Leave `agentUpgrade` on `security`.** Once the advisories are published, the next `next dev` or `next build` will flag the affected version.
+3. **Decide whether you want `--ci`.** If you set it up this week, the scheduled run can open the patch PR for you on the 15th.
+
+I'll update the [security release post](/blog/nextjs-december-2026-security-release) with the advisory IDs and patched versions once they're out.
+
+## FAQ
+
+### What is experimental.agentUpgrade in Next.js?
+
+It's a `next.config` option, added in Next.js 16.4, that controls upgrade reminders in `next dev` and `next build` and sets the default policy for `next upgrade --agent`. It accepts `security` (the default), `latest`, `experimental-future`, or `false` to turn reminders off. It never upgrades the app by itself.
+
+### Does next upgrade --agent work with Claude Code?
+
+Yes. In an interactive terminal it detects installed agents, including Claude Code and Codex, and asks which one to start. You can also copy the prepared task into any other agent, or run the command from inside an agent session, which then follows the task directly.
+
+### What is the difference between the security and latest upgrade policies?
+
+`security` only moves a stable app when a published advisory affects its version, and picks the latest safe release in the earliest eligible major. `latest` moves the app to npm's latest stable release (or the latest canary for a canary app), even if nothing is vulnerable.
+
+### Does next upgrade --ci work with pnpm monorepos?
+
+Not yet. It supports a single app using npm, pnpm or Yarn 1 with one committed lockfile. Workspaces, Yarn 2 and later, and Bun aren't supported. For a monorepo, run `next upgrade apps/web --agent` from the workspace root instead.
+
+### Why are there so many Next.js security advisories in 2026?
+
+The Next.js team says more than 51 advisories were published in 2026, up from 14 in 2025, because AI tools and outside researchers are finding edge-case bugs faster. They describe it as more auditing, not weaker security. Either way, it means security releases roughly every month, which is why automating upgrades is worth it.
