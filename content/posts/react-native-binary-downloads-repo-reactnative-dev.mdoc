@@ -1,0 +1,164 @@
+---
+title: 'React Native Binaries Now Download from repo.reactnative.dev'
+summary: >-
+  React Native's precompiled binaries now come from repo.reactnative.dev, not Maven Central. What changed, what builds download, and how to adapt CI.
+publishedAt: 2026-12-11
+draft: false
+tags:
+  - React Native
+  - Mobile
+  - DevOps
+  - Android
+cover: /blog/react-native-binary-downloads-repo-reactnative-dev/cover.jpg
+---
+**React Native's precompiled Android and iOS binaries are now served from repo.reactnative.dev, a caching proxy run with Sonatype and the React Foundation, instead of directly from Maven Central.** Older React Native versions reach it through an automatic redirect from Maven Central. Versions 0.88 and later ask it first. Most builds need no changes, but a firewall that only allows Maven Central, or a CI setup without caching, can now fail or slow down.
+
+The React Native team [announced this on December 10](https://reactnative.dev/blog/2026/12/10/scaling-react-native-binary-downloads). I checked what actually happens with `curl` and read the build scripts in React Native 0.89. Here's what changed, what a build downloads, and what to adjust.
+
+![How React Native builds download binaries: React Native 0.87 and older ask Maven Central, which returns metadata directly but redirects .aar and .tar.gz files with a 301 to repo.reactnative.dev; React Native 0.88 and later ask repo.reactnative.dev first for com.facebook.react and com.facebook.hermes, with Maven Central as fallback](/blog/react-native-binary-downloads-repo-reactnative-dev/download-flow.jpg)
+
+## Why did React Native move its binary downloads?
+
+Demand grew faster than Maven Central was built for. The announcement's numbers:
+
+- The `react-native` npm package went from **0.63 million downloads a day** in November 2025 to **3.05 million a day** in November 2026.
+- The team believes much of that comes from **coding agents**. Each agent often installs dependencies or builds the app in a fresh sandbox or CI runner, so one developer can now trigger many builds.
+- The files are large. The complete Android debug package for React Native 0.86.3 is about **279 MB**, because it carries debug symbols for every architecture. The release library for one ARM64 device is about 7 MB.
+- repo.reactnative.dev already serves **over 240 TB** and **12 million requests a week**, with more than 2 million requests and 40 TB on busy days.
+
+Maven Central has hosted React Native's Android binaries since 0.71. iOS joined more recently, with precompiled React Native enabled by default in 0.84. Sonatype runs Maven Central, and these binaries were a heavy bandwidth load for a repository built for Java packages. The new proxy takes that load off without any change to existing React Native versions.
+
+## How do builds reach repo.reactnative.dev?
+
+It depends on your React Native version.
+
+**React Native 0.87 and older: through a redirect.** Your build still asks Maven Central, and Maven Central redirects the binaries. I checked this with `curl -I`:
+
+| Request to repo1.maven.org | Response |
+| --- | --- |
+| `react-android-0.89.0.pom` (metadata) | `200`, served by Maven Central |
+| `react-android-0.89.0-debug.aar.sha256` (checksum) | `200`, served by Maven Central |
+| `react-android-0.89.0-debug.aar` | `301` to repo.reactnative.dev |
+| `react-android-0.76.9-debug.aar` | `301` to repo.reactnative.dev |
+| `react-android-0.71.0-debug.aar` | `301` to repo.reactnative.dev |
+| iOS `react-native-artifacts-0.89.0-…-core-debug.tar.gz` | `301` to repo.reactnative.dev |
+| iOS `hermes-ios-…-debug.tar.gz` | `301` to repo.reactnative.dev |
+
+So metadata and checksums still come from Maven Central, and the large binaries come from the new host, even for a version as old as 0.71. Gradle and the CocoaPods scripts follow redirects, so this works without changes.
+
+**React Native 0.88 and later: the proxy first.** Starting with 0.88 (released October 15, 2026), the build tooling asks repo.reactnative.dev directly and falls back to Maven Central only if it misses or errors:
+
+- **Android:** the React Native Gradle plugin adds `https://repo.reactnative.dev/maven2` before `mavenCentral()`, limited to the `com.facebook.react*` and `com.facebook.hermes*` groups. Your other dependencies are unaffected.
+- **iOS:** the Hermes and React Native core download scripts for CocoaPods try the proxy first. In 0.89, so does the Swift Package Manager script, `download-spm-artifacts.js`.
+
+The proxy runs behind Cloudflare. Both binaries I fetched came back with `cf-cache-status: HIT` and `cache-control: public, max-age=31536000, immutable`, so a given version's file never changes.
+
+## How much does a React Native build download?
+
+These are the sizes of the 0.89.0 binaries, measured from the `content-length` headers on repo.reactnative.dev:
+
+| Build | Files | Total |
+| --- | --- | --- |
+| Android debug | `react-android` debug (280 MB) + `hermes-android` debug (110 MB) | ~390 MB |
+| Android release | `react-android` release (161 MB) + `hermes-android` release (80 MB) | ~240 MB |
+| iOS debug | React core (81 MB) + dependencies (37 MB) + Hermes (28 MB) | ~146 MB |
+| iOS release | React core (28 MB) + dependencies (30 MB) + Hermes (22 MB) | ~80 MB |
+
+That's per clean machine. A CI job that builds a debug Android app on a fresh runner downloads about 390 MB before compiling anything. Ten agent sandboxes doing the same means almost 4 GB. Caching is what keeps that down.
+
+## What should you change?
+
+For most projects, nothing. If any of these apply to you, here's what to do.
+
+### Your network only allows Maven Central
+
+Corporate networks and some locked-down CI runners allow only known hosts. React Native builds now also need **`repo.reactnative.dev`**. Keep `repo1.maven.org` too: older versions get metadata and redirects from it, and newer versions use it as the fallback. Without the new host, a build on 0.87 or older gets the redirect but can't follow it. On 0.88+, it falls back to Maven Central, which redirects the binary back to the new host, so the download still fails.
+
+### You use an internal Maven mirror (Nexus, Artifactory)
+
+React Native already supports a single company repository for its binaries:
+
+- **Android:** set `react.exclusiveEnterpriseRepository` in `android/gradle.properties`. The Gradle plugin then **replaces every Maven repository** with that one, so it has to proxy everything your app depends on, not just React Native.
+- **iOS:** set the `ENTERPRISE_REPOSITORY` environment variable before `pod install`, or before the SPM download script runs in 0.89. When set, it's the only repository used, and it must follow Maven Central's folder layout.
+
+```properties
+# android/gradle.properties
+react.exclusiveEnterpriseRepository=https://nexus.example.com/repository/maven-public/
+```
+
+```bash
+ENTERPRISE_REPOSITORY=https://nexus.example.com/repository/maven-public \
+  bundle exec pod install
+```
+
+If your mirror proxies Maven Central, make sure it follows the `301` and caches the result. Otherwise, add `https://repo.reactnative.dev/maven2` as an upstream for the `com.facebook.react` and `com.facebook.hermes` groups.
+
+### You need to turn the proxy off
+
+On 0.88 and later, you can skip the proxy and go straight to Maven Central. Set `RCT_REACT_NATIVE_MAVEN_MIRROR_ENABLED=false` in the environment, which works for Gradle, CocoaPods and SPM. On Android, you can instead set `react.internal.reactNativeMavenMirrorEnabled=false` in `gradle.properties`. The `internal` in the name suggests it's not meant as a long-term setting, and Maven Central redirects these binaries to the proxy anyway. So this mostly helps when debugging which host served a file.
+
+## How do you cache React Native binaries in CI?
+
+Cache the two places the binaries land:
+
+- **Android:** Gradle's cache in `~/.gradle/caches`.
+- **iOS:** the shared tarball cache in `~/Library/Caches/ReactNative`. According to the 0.89 scripts, CocoaPods and SPM share this folder, and `RCT_SKIP_CACHES=1` bypasses it.
+
+On GitHub Actions:
+
+```yaml
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: zulu
+          java-version: 17
+      # Caches ~/.gradle, including the react-android and hermes-android AARs
+      - uses: gradle/actions/setup-gradle@v6
+      - run: npm ci
+      - run: cd android && ./gradlew assembleDebug
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/cache@v6
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: rn-ios-${{ hashFiles('package-lock.json') }}
+      - run: npm ci
+      - run: cd ios && bundle exec pod install
+```
+
+Each binary version never changes, so keying on the lockfile is safe. A new key just means one fresh download after you upgrade React Native. The same applies to coding-agent sandboxes that build your app, the setup I described in [testing a React Native app with an AI agent](/blog/ai-agent-test-react-native-app-expo-simulators): give them a persistent cache, or each one downloads the binaries again.
+
+## Does this affect Expo apps?
+
+Expo apps with native `android` and `ios` folders, created by `expo prebuild` or by EAS Build, use the same React Native Gradle plugin and iOS scripts, so the same rules apply. On a locked-down network, allow `repo.reactnative.dev`. In your own CI, cache the same two folders. On a hosted build service such as EAS Build, the network and its caches are the service's to manage, not yours.
+
+If you're upgrading to React Native 0.89 at the same time, my [0.89 upgrade guide](/blog/react-native-0-89-whats-new) covers the other build changes in that release, including Swift Package Manager becoming the default on iOS.
+
+## FAQ
+
+### What is repo.reactnative.dev?
+
+It's a caching proxy that serves React Native's precompiled binaries: the Android AARs for `react-android` and `hermes-android`, and the iOS tarballs for React Native core, its dependencies and Hermes. The React Native team built it with Sonatype and the React Foundation, and announced it on December 10, 2026. It already serves over 240 TB.
+
+### Do I need to change my React Native project for repo.reactnative.dev?
+
+Usually not. Maven Central automatically redirects binary downloads to the new host, and React Native 0.88 and later use it directly. You only need changes if your network blocks unknown hosts, you use an internal Maven mirror, or you want to cache downloads in CI.
+
+### Why is my React Native build failing to download react-android?
+
+If it started recently and your network restricts outbound hosts, the most likely cause is that `repo.reactnative.dev` isn't allowed. Maven Central now answers binary requests with a 301 redirect to it. Allow both `repo.reactnative.dev` and `repo1.maven.org`, or route both through your internal mirror.
+
+### How do I use a private Maven mirror for React Native?
+
+On Android, set `react.exclusiveEnterpriseRepository` in `gradle.properties`, which replaces all Maven repositories with yours. On iOS, set the `ENTERPRISE_REPOSITORY` environment variable before running `pod install`. Your mirror must follow Maven Central's folder layout and be able to fetch from repo.reactnative.dev.
+
+### How big are React Native's prebuilt binaries?
+
+For React Native 0.89.0, a debug Android build downloads about 390 MB (React Native plus Hermes), and a debug iOS build about 146 MB. Release builds download about 240 MB on Android and 80 MB on iOS. Each file is downloaded once per machine, so caching it in CI saves that download on every run.
