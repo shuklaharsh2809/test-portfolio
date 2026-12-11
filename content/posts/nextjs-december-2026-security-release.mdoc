@@ -83,7 +83,7 @@ pnpm add next@16.5.1 eslint-config-next@16.5.1
 pnpm lint && pnpm build
 ```
 
-Lint passed, the build generated all 56 pages, and I didn't change a line of app code. The release post also offers `npx next@canary upgrade --agent=latest`, which hands the upgrade to a coding agent. If you use it, [review the diff](/blog/how-to-review-ai-generated-code) like any other PR.
+Lint passed, the build generated all 56 pages, and I didn't change a line of app code. The release post also offers `npx next@canary upgrade --agent=latest`, which hands the upgrade to a coding agent. If you use it, [review the diff](/blog/how-to-review-ai-generated-code) like any other PR. I walk through what that command does, and how to schedule it with `--ci`, in [automating Next.js security upgrades](/blog/nextjs-automatic-security-upgrades-agent).
 
 Two behavior changes in 16.5 can break a build. I covered both in [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new):
 
