@@ -1,0 +1,184 @@
+---
+title: 'How to Turn On a Strict ESLint Rule Without Fixing Everything'
+seoTitle: 'ESLint Bulk Suppressions: Adopt Strict Rules Safely'
+summary: >-
+  ESLint bulk suppressions let you enforce a new rule on new code and fix old code later. A tested walkthrough, plus what ESLint 10.17 changed about --fix.
+publishedAt: 2026-12-12
+draft: false
+tags:
+  - JavaScript
+  - TypeScript
+  - Developer Tools
+  - AI Agents
+cover: /blog/eslint-bulk-suppressions-guide/cover.jpg
+---
+**To turn on a strict ESLint rule in a large codebase without fixing every existing violation first, set the rule to `"error"` and run `eslint --fix --suppress-all`. ESLint records today's violations in `eslint-suppressions.json`, stops reporting them, and still fails on any new ones.** You then fix old files at your own pace and run `eslint --prune-suppressions` as you go.
+
+The feature, called bulk suppressions, has been in ESLint since 9.24 (April 2025). ESLint 10.17, released on December 11, 2026, fixes its biggest rough edge: `eslint --fix` no longer rewrites files whose violations you deliberately deferred. I tested the whole workflow on 10.16.0 and 10.17.0. Here's how it works and what changed.
+
+![Four steps to adopt a strict ESLint rule with bulk suppressions: turn the rule on as error, run eslint --fix --suppress-all and commit the JSON file, new violations fail CI while old ones stay quiet, then fix files over time and run --prune-suppressions](/blog/eslint-bulk-suppressions-guide/suppressions-flow.jpg)
+
+## Why not just fix everything first?
+
+Because on a real codebase, "fix everything first" usually means the rule never gets turned on. A rule like `no-unused-vars` or `@typescript-eslint/no-explicit-any` can have hundreds of violations, many without an autofix. While someone works through them, new code keeps adding more.
+
+The usual workarounds are all worse:
+
+- **Turn the rule on as `"warn"`.** Warnings pile up and everyone learns to ignore them.
+- **Add `eslint-disable` comments everywhere.** That's noisy, and the comments stay long after anyone remembers why.
+- **Exclude old folders in the config.** New code in those folders gets a free pass too.
+
+Bulk suppressions take a different approach. They record how many violations each file has today, per rule, in a single file. ESLint ignores up to that many and reports anything beyond it. **New code is held to the rule from day one, and old code gets cleaned up over time.**
+
+This matters more now that coding agents write a lot of new code. You can make a rule strict for everything they write today, without first paying for a cleanup of everything written before.
+
+## How do you suppress existing violations?
+
+I used a small project to test this. Here's the config, with three rules set to `"error"`:
+
+```js
+// eslint.config.js
+export default [
+  {
+    files: ['src/**/*.js'],
+    rules: {
+      'prefer-const': 'error',
+      'no-var': 'error',
+      'no-unused-vars': 'error',
+    },
+  },
+]
+```
+
+It has one old file, `src/legacy.js`, with five violations: two `no-var`, two `prefer-const`, and one `no-unused-vars`. It also has a new file with a single `prefer-const` problem.
+
+Then suppress what's there today:
+
+```bash
+npx eslint --fix --suppress-all
+```
+
+The [docs](https://eslint.org/docs/latest/use/suppressions) recommend `--fix` here, so you don't suppress problems ESLint could fix for free. To show how suppression interacts with `--fix` later, I suppressed only the legacy file, without fixing it:
+
+```bash
+npx eslint src/legacy.js --suppress-all
+```
+
+ESLint wrote `eslint-suppressions.json`:
+
+```json
+{
+  "src/legacy.js": {
+    "no-unused-vars": { "count": 1 },
+    "no-var": { "count": 2 },
+    "prefer-const": { "count": 2 }
+  }
+}
+```
+
+**Commit this file.** It's how everyone on the team, and CI, gets the same suppressions. Running `npx eslint .` now reports only the problem in the new file.
+
+A few options are worth knowing:
+
+- `--suppress-rule <name>` suppresses a single rule instead of all of them. You can repeat it.
+- `--suppressions-location <path>` puts the file somewhere else. You then have to pass it on every ESLint run, not just when suppressing.
+- Only rules set to `"error"` are suppressed. Rules set to `"warn"` are left alone.
+
+## What did ESLint 10.17 change about --fix?
+
+Before 10.17, running `eslint --fix` applied fixes in suppressed files too. That sounds helpful, but the point of suppressing a file is to leave it alone for now. Here's the same project with both versions, after suppressing `legacy.js` and then running `npx eslint --fix .`:
+
+| | ESLint 10.16.0 | ESLint 10.17.0 |
+| --- | --- | --- |
+| `legacy.js` | **Rewritten:** `var` → `let`, `let` → `const` in 4 places | **Untouched** |
+| `new.js` | Fixed | Fixed |
+| Exit code | **2**: "There are suppressions left that do not occur anymore" | **0** |
+
+On 10.16, the fix did two harmful things. It made unplanned changes to a file someone had deliberately deferred, which shows up as surprise diff noise in an unrelated pull request. And because those violations were now gone, the suppression counts no longer matched, so the run **failed** until someone ran `--prune-suppressions`.
+
+On 10.17, ESLint skips fixes for any rule that's suppressed for that file. Fixes for other rules in the same file, and for the same rule in other files, still apply. This was added in [eslint/eslint#21358](https://github.com/eslint/eslint/pull/21358).
+
+That matters for agents too. Coding agents tend to run `eslint --fix` as part of their loop. On 10.17, that no longer turns a small change into a rewrite of every legacy file the agent touches. Smaller diffs are easier to [review](/blog/how-to-review-ai-generated-code).
+
+## What happens when someone adds a new violation?
+
+This was the part I most wanted to test. I added a third `var` to `legacy.js`, which already had two suppressed, plus an `object-shorthand` violation for a rule I'd just turned on:
+
+```text
+src/legacy.js
+  1:1   error  Unexpected var, use let or const instead  no-var
+  3:6   error  Unexpected var, use let or const instead  no-var
+  8:1   error  Unexpected var, use let or const instead  no-var
+  9:15  error  Expected property shorthand               object-shorthand
+
+✖ 4 problems (4 errors, 0 warnings)
+```
+
+Two things to notice:
+
+1. **Going over the count reports all of them.** The file had 2 suppressed `no-var` violations and now has 3. ESLint reports all three, not just the new one, because it counts violations per file and rule and can't tell which one is new. CI fails, which is what you want.
+2. **`--fix` fixed `object-shorthand` but left all three `no-var`.** `no-var` is suppressed for that file, so on 10.17 its fixes are skipped even when the count is exceeded. That matches the docs.
+
+One confusing detail: after `--fix`, ESLint still printed "3 errors … potentially fixable with the `--fix` option", even though `--fix` had just skipped them. To get rid of them, either fix those lines by hand, or clean up the file as described in the next section, so the rule is no longer suppressed there.
+
+## How do you burn down suppressions?
+
+When you fix a file properly, run ESLint again. It notices the suppressions are no longer needed and fails on purpose:
+
+```text
+There are suppressions left that do not occur anymore. To resolve this,
+re-run the command with `--prune-suppressions` to remove unused suppressions.
+```
+
+Exit code 2. Prune them, and commit the smaller file:
+
+```bash
+npx eslint --prune-suppressions
+```
+
+After I cleaned up `legacy.js`, pruning removed its entry, the JSON file went back to `{}`, and `npx eslint .` exited 0.
+
+That failure is deliberate: it keeps the suppressions file honest. If you'd rather not block a pull request on it, `--pass-on-unpruned-suppressions` ignores unused suppressions when deciding the exit code. I'd use that only in CI and still prune regularly, or the file stops telling you how much is left.
+
+Some habits that make burn-down work:
+
+- **Watch the file shrink.** The suppressions file is a to-do list with counts. Its size over time shows whether the cleanup is actually happening.
+- **Clean one file at a time.** With 10.17, `--fix` won't touch suppressed rules. To clean a file on purpose, fix it by hand, or delete its entry from the JSON first and then run `--fix`. Either way, the change gets its own pull request.
+- **Give agents the cleanup as a separate task.** "Fix the `no-var` suppressions in `src/legacy/` and prune" is a well-scoped task for a coding agent. Mixing it into feature work is how diffs get out of hand. If your agent reads project rules, say so in [AGENTS.md](/blog/agents-md-guide): don't edit `eslint-suppressions.json` by hand except to clean up a file on purpose.
+
+## How do you use suppressions from the Node.js API?
+
+If you run ESLint from a script, editor integration or custom tool, turn suppressions on explicitly:
+
+```js
+import { ESLint } from 'eslint'
+
+const eslint = new ESLint({
+  applySuppressions: true,
+  // suppressionsLocation: './config/eslint-suppressions.json',
+})
+```
+
+The API only applies existing suppressions. Creating (`--suppress-all`, `--suppress-rule`) and pruning (`--prune-suppressions`) are CLI-only. With `lintText()`, pass `filePath` so ESLint can match the text to its entry. With `fix: true`, suppressed rules are skipped the same way as on the CLI.
+
+## FAQ
+
+### What are ESLint bulk suppressions?
+
+A way to enable a lint rule as an error without fixing existing violations first. `eslint --suppress-all` records how many violations each file has per rule in `eslint-suppressions.json`. ESLint then ignores up to that many and reports anything new, so new code must follow the rule while old code is fixed over time.
+
+### Which ESLint version supports bulk suppressions?
+
+Bulk suppressions were added in ESLint 9.24.0 in April 2025. ESLint 10.17.0, released December 11, 2026, made `--fix` skip rules that are suppressed for a file. Use 10.17 or later if you or your tools run `eslint --fix`.
+
+### Should I commit eslint-suppressions.json?
+
+Yes. The suppressions only apply on machines that have the file, so committing it makes local runs and CI behave the same. Its size also shows how much cleanup is left.
+
+### Why does ESLint fail with "There are suppressions left that do not occur anymore"?
+
+Some violations you suppressed have been fixed, so their entries are no longer needed. Run `eslint --prune-suppressions` and commit the updated file. To keep a run from failing on this, pass `--pass-on-unpruned-suppressions`.
+
+### Can I suppress rules set to warn?
+
+No. Only rules configured as `"error"` are suppressed. The feature is meant for rules you want to enforce, so set the rule to `"error"` first, then suppress the existing violations.
