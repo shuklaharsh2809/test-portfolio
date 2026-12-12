@@ -1,0 +1,126 @@
+---
+title: 'What I Learned Shipping My Portfolio with an AI Coding Agent'
+seoTitle: 'Shipping with an AI Coding Agent: 7 Real Lessons'
+summary: >-
+  20 days, 48 blog posts and a redesign, built with an AI coding agent. Seven lessons from what it got right, what it missed, and what I kept for myself.
+publishedAt: 2026-12-12
+draft: false
+tags:
+  - AI Agents
+  - Software Engineering
+  - Next.js
+  - Web
+cover: /blog/shipping-with-ai-coding-agent-lessons/cover.jpg
+---
+**Over 20 days, from November 22 to December 11, 2026, I rebuilt this portfolio and published 48 blog posts with Claude Code doing most of the work. The biggest lesson: the agent was excellent at doing things and checking them the way I asked, but deciding what "right" meant, catching what my checks didn't cover, and approving what shipped stayed my job.**
+
+This isn't a review of a tool. It's what actually happened in this repository, with the real bugs and near-misses, because those taught me more than the parts that went smoothly.
+
+![Who did what while shipping with an AI coding agent: I set the rules (freshness, SEO checklist, no invented details), the agent did the work (code, research, tests, drafts, images, pull requests) and checked itself (lint, build, live checks, fact-checking drafts), and I reviewed the real UI and approved what shipped](/blog/shipping-with-ai-coding-agent-lessons/who-did-what.jpg)
+
+## What did we actually ship?
+
+All of it is in the Git history:
+
+| | |
+| --- | --- |
+| Redesign | New layout, side projects, mobile menu, responsive from 320px phones up, Lighthouse 100 on the homepage |
+| Blog | A Keystatic-powered blog, then 48 posts with cover images and diagrams |
+| SEO | Metadata fixes across the site, FAQ markup on every post, Search Console setup |
+| Maintenance | Next.js 16.2.9 to 16.5.1, clearing 25 published advisories, and a clean `pnpm audit` |
+| Size | 93 commits, about 18,000 lines added |
+
+The agent wrote the code, researched releases, ran the tests, drafted the posts, generated the images and opened the pull requests. I set the direction, wrote the rules, looked at the result, and said "merge it" or didn't.
+
+## Lesson 1: The agent passes the checks you give it, not the ones you forgot
+
+After the dark mode work, everything passed: lint, build, screenshots in light and dark mode. Then I scrolled the live site on a wide screen and saw the **Résumé button hanging outside the navigation bar**. I sent the agent a screenshot.
+
+The cause was simple once found. When you scroll, the nav shrinks to a "pill" with a maximum width of 800px, but its contents needed about 817px at that screen size. None of the checks looked at that combination of width and scroll state, so nothing failed.
+
+The agent fixed it quickly and then measured the nav at several widths to make sure it didn't happen again. But it couldn't have caught the bug with checks it didn't know to run. I wrote about this idea before in [who makes sure AI-built software is right](/blog/ai-agents-who-makes-sure-its-right). Living through it made it concrete: **"all checks pass" only means the checks you thought of pass.** Looking at the real thing, on a real screen, is still part of the job.
+
+## Lesson 2: Check the check
+
+During one fix, the agent compared screenshots of the live site with a local build. The local version looked broken: it had 2 CSS rules where the live site had 81.
+
+Nothing was wrong with the code. **An old local server from an earlier session was still running** and serving stale HTML that pointed at a CSS file that no longer existed. Once that process was stopped and the server restarted, the two versions matched.
+
+What I liked is that the agent didn't "fix" the CSS based on a misleading result. It questioned the measurement first. That's now a habit I want from any verification, human or AI: before acting on a surprising result, confirm the test itself is sound.
+
+## Lesson 3: Write your rules down, or you'll repeat yourself forever
+
+Early on, I kept correcting the same things. Then I started saving them as written rules the agent reads at the start of every session:
+
+- **Freshness:** news posts must cover something from the last 1–2 days, confirmed on the official source. A week-old release is too late.
+- **SEO and AEO checklist:** title under 60 characters, summary under 160, the answer in the first paragraph, question-style headings, an FAQ, at least two internal links.
+- **Credit:** client work is always framed as my team's work at Appeneure, never as mine alone.
+- **No invention:** never make up client details, practices or numbers.
+
+After that, I stopped repeating myself. If you work with an agent for more than a day, this is the highest-return thing you can do. My [AGENTS.md guide](/blog/agents-md-guide) covers the same idea for project rules.
+
+## Lesson 4: Rules make the work consistent, and also samey
+
+Rules have a side effect I didn't expect. Yesterday, reading back through the blog, I noticed **every recent post had the same shape**: a release from the last two days, the agent testing it, a how-to, then an FAQ.
+
+Nothing was wrong with any single post. But the rules I'd written pushed every post toward the same template. The freshness rule meant every topic started from a release. The checklist gave every post the same skeleton. And the no-invention rule meant the agent filled posts with what it could verify, never with my experience.
+
+So I added a new rule: mix formats, and when a post needs real experience, the agent asks me for it instead of writing around the gap. This post is the first one written that way. An agent follows your rules faithfully, including the consequences you didn't think through.
+
+## Lesson 5: Keep a human on the steps you can't undo
+
+Merging a pull request on this repo deploys the site. Blog posts merged without trouble. But when the agent tried to merge a **dependency upgrade** and a **site-wide change**, its permission system stopped it and asked me first. Both times I reviewed the change and said "merge it".
+
+That felt like friction at first. Now I think it's the right default. Content is easy to revert. A dependency upgrade can break production in ways a build doesn't catch. The agent can prepare everything, but the last step on anything risky or public should be a person saying yes.
+
+## Lesson 6: Agents make maintenance cheap, so stop postponing it
+
+This site was locked to **Next.js 16.2.9 from June to December**, almost six months. When the agent checked it against the npm advisory database on December 9, that version had **25 published advisories: 5 critical, 6 high, 13 medium and 1 low**. I hadn't upgraded because it always felt like a chore for later.
+
+With the agent, the upgrade to 16.5.1 took one pull request. Lint passed, the build generated every page, and no app code changed. It also read the critical advisory that touched a feature I use and confirmed I wasn't exposed. The same day it fixed every finding from `pnpm audit`.
+
+Maintenance has always been cheap to do and expensive to put off. With an agent doing the tedious part, there's no excuse left. I wrote up the details in [preparing for the Next.js December security release](/blog/nextjs-december-2026-security-release).
+
+## Lesson 7: Never let it fill gaps with fiction
+
+The most useful thing the agent did with its drafts was fact-check them before publishing. Two catches stuck with me:
+
+- A draft said this site ran the old Next.js version "until last week". It had been two days. Small, but wrong.
+- A draft said "I use the same caching for coding-agent sandboxes". I never said that. It was a plausible sentence written in my voice. The agent flagged it and rewrote it as general advice.
+
+The second one is the real risk with AI-written content in your name. It doesn't usually lie about facts it can check. It fills gaps with things that sound like you. That's why "never invent experiences, client details or metrics" is a written rule, and why posts like this one start from my own account.
+
+## What would I tell another developer?
+
+If you're starting to ship real work with a coding agent:
+
+1. **Write rules down early,** and update them whenever you correct the agent twice.
+2. **Look at the real output yourself,** on a real device. Passing checks only cover what you thought to check.
+3. **Make the agent question surprising results** before it acts on them.
+4. **Keep approval on irreversible and public steps,** like merges, deploys and dependency upgrades.
+5. **Use the time you save on maintenance** you've been postponing.
+6. **Read anything published in your name.** The agent is fast. Your name is on it.
+
+The agent did most of the typing on this site. The rules and the final call stayed with me, and that split worked. If you want a checklist for the reviewing part, see [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+
+## FAQ
+
+### Can an AI coding agent build a full website?
+
+In my experience, yes, with a person directing it. Claude Code built this site's redesign, blog system and 48 posts in 20 days. But I set the rules, reviewed the real UI, caught a layout bug its checks missed, and approved every risky change before it shipped.
+
+### What do AI coding agents get wrong?
+
+The mistakes I saw were not syntax errors. They were gaps: a layout bug in a state no check covered, a misleading test result from a stale server, and plausible but invented sentences in my voice. Agents do well at what you ask them to check and miss what you didn't think to ask.
+
+### How do you stop an AI agent from making things up?
+
+Write it down as a rule ("never invent experiences, client details or metrics"), make the agent fact-check drafts against its sources before publishing, and read everything that goes out in your name. In my case the agent caught its own invented sentence during that fact-check.
+
+### Should you let an AI agent merge pull requests?
+
+For low-risk changes like content, it can be fine. For dependency upgrades, site-wide changes and anything public or hard to undo, keep a person on the final approval. On this repo, the agent's permission system required my approval for those, and I think that's the right default.
+
+### Is it OK to publish blog posts written with AI?
+
+I think so, as long as you're honest about how they're made, every fact is checked, and anything presented as your experience is actually yours. This post is based on my real account of building this site. The agent helped write it, and its claims come from the repository's history.
