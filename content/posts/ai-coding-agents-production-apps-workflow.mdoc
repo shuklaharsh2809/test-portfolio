@@ -11,9 +11,19 @@ tags:
   - Developer Tools
 cover: /blog/ai-coding-agents-production-apps-workflow/cover.jpg
 ---
-**On production apps, I use Claude Code to write code and design UI, Codex to review it, and Cursor as my editor. Written convention files tell both agents how our code should look, and a few areas, payments and database migrations, are off-limits to them. I plan every change myself and make the product decisions, because agents can't know what our users and the business need.**
+**On production apps, I use Claude Code to write code and design UI, Codex to review it, and Cursor as my editor. Written convention files tell both agents how our code should look, and some areas, payments and database migrations, are off-limits to them. I plan every change myself and make the product decisions, because agents can't know what our users and the business need.**
 
-This is how I work day to day with the Appeneure team on apps with real users: [OneKey Notes](/work/onekey), an AI voice-to-text notes app, and [GoodHuman](/work/goodhuman), a production React Native platform for NDIS support workers. It isn't a tool comparison. It's the setup I actually use, including where agents still let me down.
+This is how I work day to day with the Appeneure team on apps with real users: [OneKey Notes](/work/onekey), an AI voice-to-text notes app, and [GoodHuman](/work/goodhuman), a production React Native platform for NDIS support workers.
+
+The first half of this post is my workflow. The second half is a setup you can copy, using the tools' own features to turn rules like mine from instructions into limits the tools enforce.
+
+> **The short version**
+>
+> - **One job per agent:** Claude Code writes, Codex reviews, Cursor is where I read and edit.
+> - **I plan, agents build:** business and user decisions never go to an agent.
+> - **Conventions in files:** frontend, backend and documentation rules both agents must follow.
+> - **Off-limits areas:** payments and migrations. Enforce this with permissions, not just a prompt.
+> - **I review UI and behavior myself:** that's where agents miss most, and tests catch least.
 
 ![How a change moves through my agents: I plan based on users and business needs, Claude Code writes the code following convention files, Codex reviews it against the same rules, I review UI, UX and behavior where agents miss most, then it ships through PR rules; payments and database migrations are off-limits to agents](/blog/ai-coding-agents-production-apps-workflow/agent-workflow.jpg)
 
@@ -21,61 +31,59 @@ This is how I work day to day with the Appeneure team on apps with real users: [
 
 I've tried all the main tools. Each one now has a specific job:
 
-| Tool | What I use it for |
-| --- | --- |
-| **Claude Code** | Writing code, and designing UI |
-| **Codex** | Reviewing code, most of the time |
-| **Cursor** | My IDE, where I read and edit everything |
+| Tool | What I use it for | Why this split works |
+| --- | --- | --- |
+| **Claude Code** | Writing code, and designing UI | It does the building |
+| **Codex** | Reviewing code, most of the time | A second agent catches what the first one missed |
+| **Cursor** | My IDE | Where I read, edit and review everything myself |
 
-The important part is that **Claude Code and Codex work as a pair.** One writes, the other reviews. A second agent catches things the first one doesn't, and it saves me a lot of review time.
+The important part is that **Claude Code and Codex work as a pair.** One writes, the other reviews, and both follow the same conventions. A second agent catches things the first one doesn't, and it saves me a lot of review time.
 
 ## How does a change go from idea to production?
 
-Every change follows the same order.
+Every change follows the same five steps.
 
-**1. I plan first.** Before any agent writes code, I look at what we're trying to do and plan the change. AI can be right about *how* to build something, but it doesn't know *what* to build. Understanding the business requirement and what users actually need is my job, so the decisions stay with me.
+**1. I plan first.** Before any agent writes code, I look at what we're trying to do and plan the change. AI can be right about *how* to build something, but it doesn't know *what* to build. Understanding the business requirement and what users actually need is my job, so those decisions stay with me.
 
-**2. Claude Code writes it,** following our convention files (more on those below).
+**2. Claude Code writes it,** following our convention files.
 
 **3. Codex reviews it** against the same conventions, before I spend my own time on it.
 
-**4. I review it myself,** especially the UI and the behavior. That's where agents miss the most, as I explain below.
+**4. I review it myself,** especially the UI and the behavior. That's where agents miss the most.
 
 **5. It ships through our PR rules,** like any other change on the team.
 
-Agents speed up steps 2 and 3 a lot. They don't remove steps 1 and 4.
+Agents speed up steps 2 and 3 a lot. They don't remove steps 1 and 4, and I don't let them.
 
 ## What guardrails do I give coding agents?
 
 Production code needs rules that agents can't argue with. Mine come in three forms.
 
-**Areas agents don't touch.** I tell my agents directly not to touch **payments** or **database migrations**. A mistake in either one hits real users and real money, and it's hard to undo. Changes there go through people.
+**Areas agents don't touch.** I tell my agents not to touch **payments** or **database migrations**. A mistake in either one hits real users and real money, and it's hard to undo. Changes there go through people.
 
-**Convention files.** I've written a set of convention files that agents have to follow when they write *and* when they review code:
+**Convention files.** I've written separate convention files that agents must follow when they write *and* when they review code:
 
 - a **frontend convention**
 - a **backend convention**
 - a **documentation convention**
 
-They're strict rules, not suggestions. With them, Claude Code writes closer to our standards and Codex knows exactly what to check. My [AGENTS.md guide](/blog/agents-md-guide) explains how files like these work.
+They're strict rules, not suggestions. They bring Claude Code's output closer to our standards, and they give Codex exactly what to check.
 
-**PR rules.** Agent-written code goes through the same pull request process as anything else. Nothing goes to production just because an agent says it's done.
+**PR rules.** Agent-written code goes through the same pull request process as anything else. Nothing reaches production just because an agent says it's done.
 
 ## Where do coding agents save me the most time?
 
-**Code review.**
+**Code review.** I review a lot of code from other developers, many of them working from different countries and time zones. Having an agent go through a pull request first and point out issues against our conventions means my own review starts from a much better place. I spend my time on the parts that need judgment, not on the obvious problems.
 
-I review a lot of code from other developers, and many of them work from different countries and time zones. Having an agent go through a pull request first and point out issues against our conventions means my own review starts from a much better place. I spend my time on the parts that need judgment instead of the obvious problems.
-
-The second big saving is the **automated workflows** I've built around my day (below).
+The second big saving is the **automated workflows** I've built around my day, which I cover below.
 
 ## Where do coding agents still get it wrong?
 
-Mostly in **UI and UX**. When an agent builds a screen, it often looks right in the code and passes the tests, but something is off in the actual experience. Those issues are easy for automated testing to miss, and I keep finding them when I review the app myself.
+Mostly in **UI and UX**. When an agent builds a screen, it often looks right in the code and passes the tests, but something is off in the actual experience. Those issues are easy for automated tests to miss, and I keep finding them when I review the app myself.
 
-Sometimes it goes further, and the agent **breaks the functionality itself**. That's why my own review isn't optional, even after Codex has already reviewed the code.
+Sometimes it goes further, and the agent **breaks the functionality itself**. That's why my own review isn't optional, even after Codex has reviewed the code.
 
-So my rule is simple: an agent's review and passing tests are a starting point, not a sign-off. I wrote more about what I check in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+My rule: an agent's review and passing tests are a starting point, not a sign-off. I wrote more about what to check in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
 
 ## What do I automate beyond writing code?
 
@@ -90,16 +98,110 @@ So when I start in the morning, everything I need to know is already waiting for
 
 No. At Appeneure, **every developer has their own setup**. I work my own way and have built my own workflows. The setup in this post is mine, not a team standard.
 
+## How to set up a workflow like this yourself
+
+This part is a practical guide built from the official [Claude Code](https://code.claude.com/docs) and [Codex](https://developers.openai.com/codex) documentation, not a copy of my own files. The paths and rules are **examples**; change them to fit your repository.
+
+The most important point is in Claude Code's own docs: instructions in `CLAUDE.md` or `AGENTS.md` **shape what the agent tries to do, but they aren't enforced**. Permission rules are enforced by the tool, not the model. So the setup has three layers: rules the agent reads, limits the tool enforces, and checks GitHub enforces.
+
+### 1. Put your conventions where both agents read them
+
+Codex reads `AGENTS.md` files before doing any work, from the repository root down to the folder it's working in. Claude Code can read `AGENTS.md` too, or import it from a `CLAUDE.md`, so **one file can serve both agents**:
+
+```md
+<!-- CLAUDE.md -->
+@AGENTS.md
+
+## Claude Code
+Use plan mode before changing anything under src/features/.
+```
+
+For longer conventions, Claude Code supports **path-scoped rules** in `.claude/rules/`. A rule with a `paths` field only loads when Claude works on matching files, so your frontend rules don't take up space while it edits backend code. An example:
+
+```md
+<!-- .claude/rules/frontend.md -->
+---
+paths:
+  - "src/**/*.{ts,tsx}"
+---
+
+# Frontend conventions
+
+- Reuse components from src/components/ before creating new ones.
+- Every screen handles loading, empty and error states.
+- Use theme tokens for colors and spacing, never raw values.
+```
+
+### 2. Make off-limits areas actually off-limits
+
+Telling an agent "don't touch payments" is a request. A **deny rule** is a limit. In Claude Code, add it to `.claude/settings.json` in the repository, so it applies to everyone who uses Claude Code on the project:
+
+```json
+{
+  "permissions": {
+    "deny": [
+      "Edit(/src/payments/**)",
+      "Edit(/db/migrations/**)"
+    ]
+  }
+}
+```
+
+`Edit` rules cover all of Claude Code's built-in file-editing tools. A path starting with `/` is relative to the project root when the rule is in project settings. Two caveats from the docs: deny rules don't cover everything a shell command or script can do, so turn on Claude Code's sandbox if you need operating-system-level limits. And use `Edit(...)`, not `Write(...)`, for paths, because `Write` rules with a path don't match.
+
+### 3. Give the reviewing agent the same rules
+
+Codex review works in two places:
+
+- **Locally:** run `/review` in the Codex CLI to review your working tree before you commit.
+- **On pull requests:** comment `@codex review`, or turn on **Automatic review** for the repository in Codex settings. You can also focus a single review, like `@codex review for issues in the database migration`.
+
+On GitHub, Codex follows a `## Code Review Rules` section in your `AGENTS.md` files, using the one closest to the changed code. For example:
+
+```md
+## Code Review Rules
+
+### Payments and migrations
+- Flag any change under src/payments/ or db/migrations/. These need a human owner's review.
+
+### UI states
+- Flag screens that don't handle loading, empty and error states.
+  Safe path: reuse the shared state components in src/components/states/.
+```
+
+Codex's docs suggest starting with two or three rules that encode things reviewers often explain, and leaving formatting and lint checks to CI.
+
+### 4. Back it up with GitHub rules
+
+Codex's docs are clear that review rules "don't replace tests, branch protections, or required approvals." So the last layer is GitHub itself. A `CODEOWNERS` file assigns sensitive folders to people:
+
+```text
+# .github/CODEOWNERS
+/src/payments/     @your-org/payments-owners
+/db/migrations/    @your-org/backend-leads
+```
+
+Combine it with a branch protection rule that requires review from code owners, and no change to those folders can be merged without a person, whoever or whatever wrote it.
+
+### 5. Keep the UI review human
+
+There's no config for this one, and it's where agents miss most in my experience. Before approving an agent-built screen, open it and use it:
+
+- Check loading, empty and error states, not just the happy path.
+- Try the smallest screen you support, and a long piece of real content.
+- Try it on a slow network, and with the keyboard open on mobile.
+- Compare it side by side with the screen it was based on.
+
 ## What would I tell a developer starting with agents on production apps?
 
 1. **Plan before you prompt.** The agent can figure out how. Deciding what and why is still your job.
 2. **Give each agent a role.** One writing and another reviewing works much better than one agent doing everything.
 3. **Write your conventions down** in files the agents read every time.
-4. **Mark areas off-limits.** Payments and migrations are mine. Decide yours before something goes wrong.
+4. **Enforce off-limits areas** with permissions and code owners, not just instructions.
 5. **Review UI and behavior yourself.** That's where agents miss most, and where tests catch least.
 6. **Automate the work around the code,** like briefs, reports and content, not just the code itself.
 
-I also wrote about what building this site with an agent taught me in [what I learned shipping my portfolio with an AI coding agent](/blog/shipping-with-ai-coding-agent-lessons).
+I also wrote about what building this site with an agent taught me in [what I learned shipping my portfolio with an AI coding agent](/blog/shipping-with-ai-coding-agent-lessons), and about agent instruction files in my [AGENTS.md guide](/blog/agents-md-guide).
 
 ## FAQ
 
@@ -109,11 +211,11 @@ Yes, with structure. I use them on production React Native apps with real users,
 
 ### Should I use Claude Code or Codex?
 
-You don't have to choose. I use Claude Code to write code and design UI and Codex to review it, so each agent checks the other's work. Cursor is my editor. Giving each tool one clear job works better for me than using a single agent for everything.
+You don't have to choose. I use Claude Code to write code and design UI, and Codex to review it, so one agent checks the other's work. Both can read the same `AGENTS.md`, so they follow the same rules. Cursor is my editor.
 
-### What should AI coding agents not be allowed to touch?
+### How do you stop an AI coding agent from editing certain files?
 
-Anything where a mistake is expensive and hard to undo. For me, that's payments and database migrations: I tell my agents not to touch them, and those changes go through people. Your list depends on your app, but decide it before an agent finds those areas for you.
+Don't rely on instructions alone, because they aren't enforced. In Claude Code, add deny rules such as `Edit(/src/payments/**)` to `.claude/settings.json`. Then protect the same folders on GitHub with `CODEOWNERS` and required code-owner reviews, so no change merges without a person's approval.
 
 ### What do AI coding agents miss most often?
 
@@ -121,4 +223,4 @@ In my experience, UI and UX problems. Agent-built screens often pass tests and l
 
 ### How do you keep AI-generated code consistent with your codebase?
 
-With written convention files. I keep separate frontend, backend and documentation conventions that agents must follow while writing and reviewing code. They bring the agent's output closer to our standards and give the reviewing agent clear rules to check against.
+With written convention files. I keep separate frontend, backend and documentation conventions that agents must follow while writing and reviewing code. Put shared rules in `AGENTS.md` so Claude Code and Codex both read them, and use Claude Code's path-scoped rules for longer, area-specific conventions.
