@@ -1,0 +1,124 @@
+---
+title: 'How I Use AI Coding Agents on Production Apps'
+summary: >-
+  My real workflow for production apps with AI coding agents: Claude Code writes, Codex reviews, convention files set the rules, and I own every decision.
+publishedAt: 2026-12-12
+draft: false
+tags:
+  - AI Agents
+  - React Native
+  - Software Engineering
+  - Developer Tools
+cover: /blog/ai-coding-agents-production-apps-workflow/cover.jpg
+---
+**On production apps, I use Claude Code to write code and design UI, Codex to review it, and Cursor as my editor. Written convention files tell both agents how our code should look, and a few areas, payments and database migrations, are off-limits to them. I plan every change myself and make the product decisions, because agents can't know what our users and the business need.**
+
+This is how I work day to day with the Appeneure team on apps with real users: [OneKey Notes](/work/onekey), an AI voice-to-text notes app, and [GoodHuman](/work/goodhuman), a production React Native platform for NDIS support workers. It isn't a tool comparison. It's the setup I actually use, including where agents still let me down.
+
+![How a change moves through my agents: I plan based on users and business needs, Claude Code writes the code following convention files, Codex reviews it against the same rules, I review UI, UX and behavior where agents miss most, then it ships through PR rules; payments and database migrations are off-limits to agents](/blog/ai-coding-agents-production-apps-workflow/agent-workflow.jpg)
+
+## Which AI coding agents do I use, and for what?
+
+I've tried all the main tools. Each one now has a specific job:
+
+| Tool | What I use it for |
+| --- | --- |
+| **Claude Code** | Writing code, and designing UI |
+| **Codex** | Reviewing code, most of the time |
+| **Cursor** | My IDE, where I read and edit everything |
+
+The important part is that **Claude Code and Codex work as a pair.** One writes, the other reviews. A second agent catches things the first one doesn't, and it saves me a lot of review time.
+
+## How does a change go from idea to production?
+
+Every change follows the same order.
+
+**1. I plan first.** Before any agent writes code, I look at what we're trying to do and plan the change. AI can be right about *how* to build something, but it doesn't know *what* to build. Understanding the business requirement and what users actually need is my job, so the decisions stay with me.
+
+**2. Claude Code writes it,** following our convention files (more on those below).
+
+**3. Codex reviews it** against the same conventions, before I spend my own time on it.
+
+**4. I review it myself,** especially the UI and the behavior. That's where agents miss the most, as I explain below.
+
+**5. It ships through our PR rules,** like any other change on the team.
+
+Agents speed up steps 2 and 3 a lot. They don't remove steps 1 and 4.
+
+## What guardrails do I give coding agents?
+
+Production code needs rules that agents can't argue with. Mine come in three forms.
+
+**Areas agents don't touch.** I tell my agents directly not to touch **payments** or **database migrations**. A mistake in either one hits real users and real money, and it's hard to undo. Changes there go through people.
+
+**Convention files.** I've written a set of convention files that agents have to follow when they write *and* when they review code:
+
+- a **frontend convention**
+- a **backend convention**
+- a **documentation convention**
+
+They're strict rules, not suggestions. With them, Claude Code writes closer to our standards and Codex knows exactly what to check. My [AGENTS.md guide](/blog/agents-md-guide) explains how files like these work.
+
+**PR rules.** Agent-written code goes through the same pull request process as anything else. Nothing goes to production just because an agent says it's done.
+
+## Where do coding agents save me the most time?
+
+**Code review.**
+
+I review a lot of code from other developers, and many of them work from different countries and time zones. Having an agent go through a pull request first and point out issues against our conventions means my own review starts from a much better place. I spend my time on the parts that need judgment instead of the obvious problems.
+
+The second big saving is the **automated workflows** I've built around my day (below).
+
+## Where do coding agents still get it wrong?
+
+Mostly in **UI and UX**. When an agent builds a screen, it often looks right in the code and passes the tests, but something is off in the actual experience. Those issues are easy for automated testing to miss, and I keep finding them when I review the app myself.
+
+Sometimes it goes further, and the agent **breaks the functionality itself**. That's why my own review isn't optional, even after Codex has already reviewed the code.
+
+So my rule is simple: an agent's review and passing tests are a starting point, not a sign-off. I wrote more about what I check in [how to review AI-generated code](/blog/how-to-review-ai-generated-code).
+
+## What do I automate beyond writing code?
+
+Some of my most useful agent work isn't in the app's code at all. I've built workflows that run without me:
+
+- **A daily blog post for OneKey.** Every day, a workflow searches for the latest relevant events, writes a post connected to OneKey, and checks it against SEO and AEO (answer engine optimization) rules. It also analyzes what kind of traffic is coming in.
+- **A morning brief.** I work across time zones, so a lot happens while I'm offline. When I start my day, a workflow tells me which pull requests came in and what impact they have, and which of my Jira tickets were blocked and whether they've been unblocked so I can work on them.
+
+So when I start in the morning, everything I need to know is already waiting for me.
+
+## Does the whole team work the same way?
+
+No. At Appeneure, **every developer has their own setup**. I work my own way and have built my own workflows. The setup in this post is mine, not a team standard.
+
+## What would I tell a developer starting with agents on production apps?
+
+1. **Plan before you prompt.** The agent can figure out how. Deciding what and why is still your job.
+2. **Give each agent a role.** One writing and another reviewing works much better than one agent doing everything.
+3. **Write your conventions down** in files the agents read every time.
+4. **Mark areas off-limits.** Payments and migrations are mine. Decide yours before something goes wrong.
+5. **Review UI and behavior yourself.** That's where agents miss most, and where tests catch least.
+6. **Automate the work around the code,** like briefs, reports and content, not just the code itself.
+
+I also wrote about what building this site with an agent taught me in [what I learned shipping my portfolio with an AI coding agent](/blog/shipping-with-ai-coding-agent-lessons).
+
+## FAQ
+
+### Can you use AI coding agents on production apps?
+
+Yes, with structure. I use them on production React Native apps with real users, but I plan every change myself, give agents written conventions, keep payments and database migrations off-limits, and review the UI and behavior before anything ships. Agents do the writing and first-pass review. People own the decisions.
+
+### Should I use Claude Code or Codex?
+
+You don't have to choose. I use Claude Code to write code and design UI and Codex to review it, so each agent checks the other's work. Cursor is my editor. Giving each tool one clear job works better for me than using a single agent for everything.
+
+### What should AI coding agents not be allowed to touch?
+
+Anything where a mistake is expensive and hard to undo. For me, that's payments and database migrations: I tell my agents not to touch them, and those changes go through people. Your list depends on your app, but decide it before an agent finds those areas for you.
+
+### What do AI coding agents miss most often?
+
+In my experience, UI and UX problems. Agent-built screens often pass tests and look fine in the code but feel wrong in the actual app. Sometimes they also break functionality. That's why I review the app myself after the agent's code review.
+
+### How do you keep AI-generated code consistent with your codebase?
+
+With written convention files. I keep separate frontend, backend and documentation conventions that agents must follow while writing and reviewing code. They bring the agent's output closer to our standards and give the reviewing agent clear rules to check against.
