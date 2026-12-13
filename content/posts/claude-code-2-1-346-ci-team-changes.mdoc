@@ -1,0 +1,112 @@
+---
+title: 'Claude Code 2.1.346: What Changes for CI and Teams'
+seoTitle: 'Claude Code 2.1.346: What Changes for CI and Teams'
+summary: >-
+  Claude Code 2.1.346 changes claude -p exit codes, sandbox installs, MCP secret output and OTel errors. What to check in CI and team setups before you upgrade.
+publishedAt: 2026-12-13
+draft: false
+tags:
+  - AI Agents
+  - Developer Tools
+  - Software Engineering
+cover: /blog/claude-code-2-1-346-ci-team-changes/cover.jpg
+---
+**Claude Code 2.1.346, released on December 11, 2026, changes four things that automated and team setups depend on. `claude -p` now exits with status 1 when a skill or custom command can't build its prompt. The sandbox keeps Claude Code's own program read-only. `claude mcp get` prints `[REDACTED]` instead of secret headers. Failed turns now report an error status in OpenTelemetry.** If you run Claude Code in CI, behind a gateway, or across a team, check those four before you upgrade.
+
+2.1.346 is on npm's `latest` tag. The `stable` tag is still on 2.1.332, so if you follow `stable`, you'll get this release together with the changes from 2.1.333 to 2.1.345. I've listed the ones from the last few releases that matter most for teams further down.
+
+> **The short version**
+> Pin the version in CI. Check scripts that read `claude -p` exit codes or `claude mcp get` output. Move any `npm ci` that installs Claude Code or the Agent SDK outside the sandbox. Expect your OpenTelemetry error counts to go up, because failures that used to look like successes are now counted.
+
+![Four areas where Claude Code 2.1.346 changes behavior: CI scripts, where claude -p exits 1 when a command can't build its prompt; the sandbox, where npm ci for Claude Code must run outside it; secrets, where claude mcp get prints REDACTED headers; and dashboards, where failed turns now report status error](/blog/claude-code-2-1-346-ci-team-changes/upgrade-checklist.jpg)
+
+Everything below comes from the [official Claude Code changelog](https://code.claude.com/docs/en/changelog) and npm's publish times. I tried to run side-by-side tests of 2.1.345 and 2.1.346 for this post, but the test install was blocked, so I haven't tested these changes myself.
+
+## What changed in Claude Code 2.1.346?
+
+The release has 9 additions, 11 changes, 5 improvements and 58 bug fixes. These are the ones that can change what your scripts, settings or dashboards see:
+
+| Change | Who it affects | What to do |
+|---|---|---|
+| `claude -p` exits 1, not 0, when a skill or custom command can't build its prompt | CI jobs and scripts that run slash commands | Check steps that ignore failures or assume exit 0 |
+| The sandbox keeps Claude Code's own program read-only (macOS and Linux) | Projects that install Claude Code or the Agent SDK as a dependency | Run `npm ci` or updates for that package outside the sandbox |
+| `claude mcp get` hides secret header and env values | Scripts that read tokens from `claude mcp get` | Read secrets from your secret store instead |
+| Failed turns get the OpenTelemetry status `error`, and spans gain `error.type`, request settings and tool names | Teams with dashboards or alerts on Claude Code telemetry | Expect error counts to rise; re-check alert thresholds |
+| Auto mode now checks Claude's edits to scripts your `PreToolUse` and `PermissionRequest` hooks run | Anyone using hooks as guardrails | Nothing to do; this tightens your guardrails |
+| Linux sandbox starts the system `bwrap` and `socat`, even if others come first on `PATH` (breaking) | Linux setups with custom `bwrap` or `socat` | Set managed `sandbox.bwrapPath` and `sandbox.socatPath` |
+| Background MCP tool results over 50,000 characters are saved to a file | MCP servers that return large results | A tool can raise the limit with `anthropic/maxResultSizeChars` |
+
+## Will Claude Code 2.1.346 break my CI?
+
+**It can, if a CI job runs a custom command or skill whose prompt fails to build.** Custom commands can run shell commands while building their prompt. Before 2.1.346, if one of those shell commands failed, `claude -p` with text or JSON output still exited with status 0. Now it exits with status 1, so the step fails.
+
+```bash
+# A CI step that runs a custom command headlessly
+claude -p "/summarize-changes" --output-format json > summary.json
+# 2.1.345: exit 0 even if the command's shell step failed
+# 2.1.346: exit 1, and the job stops here
+```
+
+This is a fix, not a regression. A job that "passed" with a broken prompt was producing output from a prompt that never got built. But if you've been papering over flaky steps with `|| true`, or a script treats any exit 0 as success, check it before you upgrade.
+
+## Why does `claude mcp get` show `[REDACTED]` now?
+
+**Because 2.1.346 hides secret header and environment values in its output, such as `Authorization` tokens.** The changelog says scripts that read them now get `[REDACTED]`.
+
+If a script pulled a token out of `claude mcp get` to reuse it somewhere else, it will now get the placeholder. Read the token from wherever it's really stored: your CI secrets, a vault, or a `.env` file that isn't committed. Printing secrets in plain text was a leak waiting to happen in CI logs anyway.
+
+## What changed in the sandbox?
+
+**Claude Code's own program is now read-only inside the sandbox on macOS and Linux.** If your project lists Claude Code or the Claude Agent SDK in its dependencies, a sandboxed `npm ci` or update of that package will fail. Run those outside the sandbox.
+
+Two more sandbox changes in this release:
+
+- **macOS:** a new `sandbox.allowNewRepositories` setting lets sandboxed commands clone or create git repositories inside your project.
+- **Linux (breaking):** the sandbox now starts your system's `bwrap` and `socat` even if other copies come first on `PATH`. If you need different ones, set them with the managed settings `sandbox.bwrapPath` and `sandbox.socatPath`.
+
+## What changed for guardrails and auto mode?
+
+**Auto mode now checks Claude's edits to the scripts that your `PreToolUse` and `PermissionRequest` hooks run.** That closes an obvious gap. A hook that blocks risky commands is only useful if the agent can't quietly rewrite the script behind it.
+
+This matters for setups like the one I described in [how I use AI coding agents on production apps](/blog/ai-coding-agents-production-apps-workflow), where enforced rules, not written instructions, keep agents away from payments and migrations. One fix in this release also helps that kind of setup: Claude now reads a folder's `AGENTS.md` after you `/cd` into it. Before, it missed it.
+
+## What if I'm upgrading from an older version?
+
+If you're jumping from the `stable` tag (2.1.332) or anything before December 9, you also get these changes from the previous two releases:
+
+- **2.1.345 (December 10):** auto mode ignores approvals from hooks of skills, commands and agents; hooks in your settings and plugins can still approve. In auto mode, `sandbox.autoAllowBashIfSandboxed` no longer approves sandboxed Bash commands by itself. `/release-notes` is now `/changelog`, and the old name still works.
+- **2.1.341 (December 9):** sandboxed commands no longer read saved SSH, cloud and similar logins by default. If a sandboxed `git push` over SSH or a cloud CLI suddenly can't sign in, allow the specific path with `sandbox.filesystem.allowRead`.
+
+The 2.1.341 change is the one most likely to surprise you. It's a good default, because an agent doesn't need your cloud credentials to edit code, but it will break any workflow that quietly relied on them.
+
+## How should a team roll out a Claude Code update?
+
+**Pin the version, read the changelog, upgrade on purpose.** Claude Code ships almost every day. That's great for fixes, but it means "latest" in CI is a moving target.
+
+1. **Pin it in CI.** Install a specific version, for example `npm i -D @anthropic-ai/claude-code@2.1.346`, instead of whatever is newest when the job runs.
+2. **Read the changelog before bumping.** Run `/changelog` in Claude Code, or read the page. Search it for "breaking", "exit", and the names of the settings and tools you use.
+3. **Bump in a PR.** Let your CI run against the new version before it reaches everyone. If your team reviews agent setup changes like code, this is just another dependency PR.
+
+It's the same rule I follow for framework updates, as in [automating Next.js security upgrades](/blog/nextjs-automatic-security-upgrades-agent): automate the upgrade, but make it a reviewed change, not something that happens to you. For more on running agents day to day, see [7 lessons from shipping with an AI coding agent](/blog/shipping-with-ai-coding-agent-lessons).
+
+## FAQ
+
+### What is the latest version of Claude Code?
+
+As of December 13, 2026, the latest version on npm is 2.1.346, released on December 11. npm's `stable` tag points to 2.1.332. Check yours with `claude --version`.
+
+### Does Claude Code 2.1.346 have breaking changes?
+
+One change is marked breaking: on Linux, the sandbox now starts the system's `bwrap` and `socat` even if others come first on `PATH`. Several more can still break scripts: `claude -p` exit codes, `[REDACTED]` output from `claude mcp get`, and the read-only sandbox install.
+
+### Why does my CI job fail after upgrading Claude Code?
+
+If it runs `claude -p` with a custom command or skill, the command's prompt may be failing to build. Since 2.1.346 that exits with status 1 instead of 0. Run the command locally to see which shell step fails.
+
+### How do I pin the Claude Code version in CI?
+
+Install an exact version, such as `npm i -D @anthropic-ai/claude-code@2.1.346`, and commit the lockfile. Then upgrade through a PR after reading the changelog.
+
+### Where can I see what changed in Claude Code?
+
+Run `/changelog` inside Claude Code; it shows what's new since your last update and can be searched. The full history is at code.claude.com/docs/en/changelog.
