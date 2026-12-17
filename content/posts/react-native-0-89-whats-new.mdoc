@@ -3,7 +3,7 @@ title: "React Native 0.89: What's New and How to Upgrade"
 summary: >-
   React Native 0.89 is stable: Swift Package Manager by default, native-driver layout animations, iPhone Duo support, useAppState, and what breaks on upgrade.
 publishedAt: 2026-11-29
-updatedAt: 2026-12-10
+updatedAt: 2026-12-17
 draft: false
 tags:
   - React Native
@@ -30,7 +30,7 @@ cover: /blog/react-native-0-89-whats-new/cover.jpg
 | Removed legacy and bridge APIs | Native modules and libraries |
 | React 19.3, Metro 0.88, Hermes update | Everyone, automatically |
 
-**Expo users:** the release post says 0.89 "will be available as part of the Expo SDK 59 releases." An `expo@59.0.0` package appeared on npm on December 9 under the `next` tag, but Expo hasn't announced SDK 59 yet. Stay on SDK 58 for now (see my [SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide)).
+**Expo users:** the release post says 0.89 "will be available as part of the Expo SDK 59 releases." The SDK 59 beta started on December 16 with React Native 0.89.1, and stable is planned for early January. Stay on SDK 58 in production until then, and check [the SDK 59 changes that fail quietly](/blog/expo-sdk-59-beta-breaking-changes) before you upgrade.
 
 ## What's new in React Native 0.89?
 
@@ -213,4 +213,4 @@ No. Only new Community CLI apps use it by default. Existing apps stay on CocoaPo
 
 ### Can I use React Native 0.89 with Expo?
 
-Not yet. It's coming with Expo SDK 59, which hasn't been announced. Use SDK 58 (React Native 0.88) until then.
+Yes, in beta. Expo SDK 59 entered beta on December 16, 2026, with React Native 0.89.1. The stable release is planned for early January, so use SDK 58 (React Native 0.88) in production until then.
