@@ -1,0 +1,177 @@
+---
+title: 'Expo SDK 59 Beta: The Breaking Changes That Fail Quietly'
+seoTitle: 'Expo SDK 59 Beta: Breaking Changes That Fail Quietly'
+summary: >-
+  Expo SDK 59 beta is out with React Native 0.89. Most breaking changes show up in the build. These seven don't: audio, badges, altitude, networking and more.
+publishedAt: 2026-12-17
+draft: false
+tags:
+  - Expo
+  - React Native
+  - Mobile
+  - Upgrades
+cover: /blog/expo-sdk-59-beta-breaking-changes/cover.jpg
+---
+**Expo SDK 59 entered beta on December 16, 2026, with React Native 0.89.1. The stable release is planned for early January. Don't ship the beta to production, but do try it on a branch now, because several of its breaking changes don't produce an error. Your app builds, opens and looks fine, and then Android audio keeps playing through a phone call.**
+
+Loud breaking changes are the easy kind. If an import throws or Gradle stops, you fix it and move on. The quiet ones reach your users. So instead of listing everything new, I went through the [SDK 59 beta notes](https://expo.dev/changelog/sdk-59-beta) and sorted the breaking changes by how you'd find out about them.
+
+I haven't run an app on the beta yet. This is a reading of the official notes, plus a search command you can run on your own code.
+
+![Expo SDK 59 breaking changes sorted by how you find out: loud ones such as expo-app-metrics throwing on import, kotlinVersion below 2.3.21 being rejected and blurOnSubmit being removed; and quiet ones such as Android audio focus, app icon badges, iOS altitude, push token listeners, iOS list padding, OkHttp 5 and Metro exports resolution](/blog/expo-sdk-59-beta-breaking-changes/loud-vs-quiet.jpg)
+
+## Which SDK 59 changes fail without an error?
+
+These seven are the ones I'd check by hand.
+
+| What changed | Platform | What your users would notice |
+| --- | --- | --- |
+| `expo-audio` stops requesting audio focus by default | Android | Audio plays over calls and other apps |
+| `setBadgeCountAsync` returns `false` for nonzero counts | Android | The app icon badge never appears |
+| `altitude` uses a different reference | iOS | Elevation numbers shift |
+| `addPushTokenListener` fires only when the token changes | Both | Some devices may stop registering for push |
+| List padding becomes a minimum at safe area edges | iOS | Spacing at the top or bottom of lists changes |
+| OkHttp 5 replaces OkHttp 4 | Android | A library that isn't compatible can fail at runtime |
+| Metro resolves some subpath imports to different files | Both | A dependency behaves differently |
+
+### 1. Android audio no longer pauses for phone calls
+
+In SDK 59, `expo-audio` doesn't request audio focus on Android when `interruptionMode` is unset. That matches the documented `mixWithOthers` default, but it means playback no longer pauses for calls or other apps. If your app plays podcasts, lessons or voice notes, set the mode yourself:
+
+```ts
+import { setAudioModeAsync } from "expo-audio";
+
+await setAudioModeAsync({
+  interruptionMode: "doNotMix", // or "duckOthers"
+  playsInSilentMode: true,
+});
+```
+
+I included `playsInSilentMode` because its iOS behavior changes too: it now defaults to `true` when you leave it out. If your app should respect the silent switch, pass `false`.
+
+### 2. Android app icon badges stop working
+
+Android has no public API for setting a badge count, so Expo removed the library that tried to do it anyway. `setBadgeCountAsync` now returns `false` for nonzero counts and `getBadgeCountAsync` always returns `0`. Badges that come from active notifications still work.
+
+If your unread count lives in that badge, show it inside the app instead.
+
+### 3. The same iPhone reports a different altitude
+
+On iOS, `altitude` from `expo-location` is now measured from the WGS 84 ellipsoid, as it already was on Android. Before, it wasn't, so the same spot gives you a different number after the upgrade. For height above sea level, which is what people usually mean, use the new `mslAltitude`.
+
+Watch out for stored data. If you save altitude to a database, rows from before and after the upgrade won't be comparable. Altitude values can also be `null` when the platform has no valid reading.
+
+### 4. Your push token listener fires less often
+
+A listener added with `addPushTokenListener` is now called only when the token changes. If you were relying on it to send the token to your server at every launch, that stops. Fetch the token explicitly at startup and keep the listener for changes. My [push notifications guide](/blog/react-native-push-notifications-fcm-2026) covers the rest of that setup.
+
+### 5. Lists get different padding on iOS
+
+This one comes from React Native 0.89. With `contentInsetAdjustmentBehavior="automatic"`, `ScrollView` and `FlatList` now treat your `contentContainerStyle` padding as a minimum at safe area edges. No test will catch it. Open your main list screens on a real iPhone and look. I covered the details in [what's new in React Native 0.89](/blog/react-native-0-89-whats-new).
+
+### 6. Android networking moves to OkHttp 5
+
+Apps now use OkHttp 5.5.1 instead of OkHttp 4. It can try IPv6 and IPv4 connections at the same time and use whichever connects first. The risk is in libraries that aren't compatible: the notes say they can fail to build or fail at runtime. If that happens and there's no update yet, you can stay on OkHttp 4:
+
+```json
+{
+  "expo": {
+    "plugins": [
+      ["expo-build-properties", { "android": { "useOkHttp5": false } }]
+    ]
+  }
+}
+```
+
+### 7. Some imports resolve to a different file
+
+Metro 0.88 now reads `"exports"` from a package's root `package.json` the way Node.js does, even when a subpath has its own `package.json`. Expo's example is `swr/infinite`. Usually that's fine. If a dependency misbehaves only after the upgrade, check this early. Custom Metro resolvers also need a look, because `context.redirectModulePath` and `context.doesFileExist` are gone.
+
+## Is my app affected?
+
+Run this from your project root. It searches your own code for the APIs behind the quiet changes, plus the packages and props that were removed:
+
+```bash
+grep -rnE --include='*.ts' --include='*.tsx' --include='*.js' --include='*.jsx' \
+  --exclude-dir=node_modules --exclude-dir=ios --exclude-dir=android \
+  'setAudioModeAsync|setBadgeCountAsync|getBadgeCountAsync|addPushTokenListener|[^a-zA-Z]altitude|contentInsetAdjustmentBehavior|blurOnSubmit|expo-app-metrics|expo-video-thumbnails|expo-file-system/legacy|ExpoCalendar' .
+```
+
+No matches doesn't fully clear you. If you use `expo-audio` and never call `setAudioModeAsync`, you're on the default that changed, so search for `expo-audio` too. OkHttp and Metro won't show up in a search either. Those need a test build.
+
+## Which changes will I notice right away?
+
+These stop the build, throw, or show up in a type check:
+
+- **`expo-app-metrics`** throws on import. Its code moved to `expo-observe`.
+- **`expo-video-thumbnails`** is no longer in the SDK. Use `generateThumbnailsAsync` from `expo-video`.
+- **`expo-calendar`** classes are renamed, for example `ExpoCalendar` to `Calendar`.
+- **`blurOnSubmit`** is removed from `TextInput`. Use `submitBehavior`.
+- **`android.kotlinVersion`** below 2.3.21 is rejected by `expo-build-properties`.
+- **Android libraries with pre-generated codegen** fail to build until their maintainers regenerate it for React Native 0.89.
+
+One deprecation is worth planning for now: `expo-file-system/legacy` logs a warning in SDK 59 and is removed in SDK 60.
+
+## Does SDK 59 move my app to Swift Package Manager?
+
+**No. Existing apps stay on CocoaPods unless you opt in.** Only new projects from `create-expo-app` use Swift Package Manager by default. To switch an existing app, set this in your app config:
+
+```json
+{
+  "expo": {
+    "ios": { "useCocoaPods": false }
+  }
+}
+```
+
+I'd leave it alone during the upgrade. Some config plugin options work by editing your Podfile, including `ios.useFrameworks` and `ios.forceStaticLinking`, and they have no effect with Swift Package Manager. Expo warns you when it ignores one. Get onto SDK 59 first, then try the switch on its own branch, so you know which change caused a problem.
+
+## How do I try the Expo SDK 59 beta?
+
+On a new branch:
+
+```bash
+npx expo install expo@next --fix
+npx expo-doctor@latest
+npx tsc --noEmit
+npx expo prebuild --clean   # only if you don't commit ios/ and android/
+```
+
+`prebuild --clean` deletes and regenerates the native folders, so skip it if you edit them by hand. Use the [native upgrade helper](https://docs.expo.dev/bare/upgrade/?fromSdk=58&toSdk=59) instead.
+
+Then make a development build and test on real devices. For the quiet changes, this takes a few minutes:
+
+1. Play audio on Android and call the phone.
+2. Send a push to a fresh install, then to one that upgraded from your current version.
+3. Scroll your main lists on an iPhone with a notch or Dynamic Island.
+4. Use every screen that makes network requests on Android, including uploads.
+
+The App Store and Google Play versions of Expo Go stay on SDK 58 until early January, so use a development build.
+
+## Should I upgrade to SDK 59 now?
+
+**Not in production. Wait for the stable release in early January.** What's worth doing this week is the search above and one test build. If a library you depend on breaks, its maintainer has about three weeks to hear about it before stable.
+
+If you're still on SDK 57 or older, go to 58 first. It has quiet changes of its own, such as code shrinking in Android release builds, and my [SDK 58 upgrade guide](/blog/expo-sdk-58-upgrade-guide) walks through them.
+
+## FAQ
+
+### When will Expo SDK 59 be released?
+
+The beta started on December 16, 2026, and runs for about three weeks. Expo plans the stable release for early January 2027.
+
+### What React Native version does Expo SDK 59 use?
+
+React Native 0.89. The beta ships with 0.89.1, along with Metro 0.88 and React Native Web 0.22.
+
+### Why does my Android audio keep playing during calls after upgrading to SDK 59?
+
+`expo-audio` no longer requests audio focus when `interruptionMode` is unset. Call `setAudioModeAsync` with `interruptionMode` set to `doNotMix` or `duckOthers` to get the old behavior back.
+
+### Do I have to switch to Swift Package Manager in SDK 59?
+
+No. Existing and upgraded projects stay on CocoaPods unless you set `ios.useCocoaPods` to `false`. Only new projects use Swift Package Manager by default.
+
+### Can I use the SDK 59 beta in Expo Go?
+
+Not from the app stores, which stay on SDK 58 until early January. Expo CLI can install the SDK 59 version on Android devices, emulators and iOS simulators, and `eas go` covers iOS devices.

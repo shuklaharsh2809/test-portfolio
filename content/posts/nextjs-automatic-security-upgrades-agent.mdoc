@@ -3,6 +3,7 @@ title: 'Automate Next.js Security Upgrades with a Coding Agent'
 summary: >-
   Next.js 16.5 can flag vulnerable versions, hand the upgrade to a coding agent, and open a daily upgrade PR. How each piece works, tested before Dec 15.
 publishedAt: 2026-12-11
+updatedAt: 2026-12-17
 draft: false
 tags:
   - Next.js
@@ -146,15 +147,15 @@ What the agent can't do is decide whether the result is right for your app. Befo
 
 For major upgrades, treat the agent's work like a first draft. The task includes every crossed major's migration guide and asks for one commit per major, which makes review easier, but there's more room for subtle changes.
 
-## What should you do before December 15?
+## What should you do about the December 15 release?
 
-The upcoming release fixes eight high, one medium and one low severity vulnerability, and within Next.js 16 the patches land on 16.5.x. So:
+The fixes shipped in 16.5.2 and 15.5.31. They cover eight vulnerabilities, five of them high severity.
 
-1. **Get to 16.5 now.** Run `npx next@canary upgrade --agent=latest`, or upgrade by hand. On the 15th you then only need a patch bump.
-2. **Leave `agentUpgrade` on `security`.** Once the advisories are published, the next `next dev` or `next build` will flag the affected version.
-3. **Decide whether you want `--ci`.** If you set it up this week, the scheduled run can open the patch PR for you on the 15th.
+1. **Upgrade now.** Run `npx next@canary upgrade --agent=latest`, or install the patched version by hand. From 16.5.x it's only a patch bump.
+2. **Leave `agentUpgrade` on `security`.** It's there to flag affected versions when the next advisories are published.
+3. **Decide whether you want `--ci`.** With it set up, the scheduled run can open the patch PR for you next time.
 
-I'll update the [security release post](/blog/nextjs-december-2026-security-release) with the advisory IDs and patched versions once they're out.
+The [security release post](/blog/nextjs-december-2026-security-release) lists every advisory and who it affects.
 
 ## FAQ
 
