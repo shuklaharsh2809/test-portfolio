@@ -1,0 +1,114 @@
+---
+title: 'AI Agent Loops Are the Job. Gates Make Them Safe.'
+seoTitle: 'AI Agent Loops: Why Production Apps Still Need Gates'
+summary: >-
+  Running a product with AI agent loops, not one-off tasks, is the right idea. On production apps, each loop also needs gates: limits, checks and a human call.
+publishedAt: 2026-12-18
+draft: false
+tags:
+  - AI Agents
+  - Software Engineering
+  - Developer Tools
+cover: /blog/ai-agent-loops-production-apps-gates/cover.jpg
+---
+**Building AI agent loops, systems that do recurring work every day, is a better way to use agents than handing them one task at a time. But on a production app, a loop needs gates: things it isn't allowed to touch, checks it must pass before handing work on, and decisions that wait for a person.** Without gates, a loop doesn't just repeat your work. It repeats its mistakes too.
+
+This is a response to Satya Prakash's video [How I run my products with AI agents (loops, not tasks)](https://www.youtube.com/watch?v=nhN3lFxiKTk). In the description he writes that he got "two apps approved on the App Store in one shot, without opening the repo or clicking publish myself," because he "stopped doing the work and started building loops that do it." I agree with most of the idea. Where I land differently is that last step: on the apps I work on, someone always opens the app before it ships.
+
+![An AI agent loop with gates: the agent gathers context, does the work and checks it, then hands off at a gate. Before the work there are limits it can't cross, such as payments and migrations. At the gate a human decides and ships, and anything the human rejects goes back into the loop as a better rule](/blog/ai-agent-loops-production-apps-gates/loop-with-gates.jpg)
+
+## What does "loops, not tasks" mean?
+
+A task is something you ask an agent to do once: "write this function", "draft this post". A loop is a system that does a job again and again without you starting it: every morning, on every pull request, every day at nine.
+
+The difference matters because most of the work in a product isn't building it once. It's the same jobs, repeated: reviewing code, writing release notes, checking what changed overnight, publishing content. If every one of those still starts with you typing a prompt, an agent saves you minutes. A loop saves you the job.
+
+I already run a few:
+
+| Loop | What the agents do | Where a human comes in |
+| --- | --- | --- |
+| Writing and reviewing code | Claude Code writes, Codex reviews against our convention files | I plan the change, and I review the UI, UX and behavior before it ships |
+| Morning brief | Summarizes new pull requests and their impact, and which of my Jira tickets are blocked or unblocked | I decide what to do first |
+| This blog | Finds news from the last two days, checks the date at the source, writes, builds, checks the page and opens a pull request | Posts about me or my clients, and any change to the site itself, wait for my approval |
+
+## What does the video get right?
+
+Three things, going by his description and chapters.
+
+**Your morning becomes a list of decisions.** This is the best idea in it. My morning brief works the same way. I work across time zones with developers in other countries, so a lot happens while I'm offline. The agent gathers it, and I start the day by deciding, not by catching up. That's the right division of work: agents collect and prepare, and people make the calls.
+
+**Building once is only half the job.** Most "I built an app with AI" stories end at the build. The work that keeps a product alive is the repeated work after it, which is exactly where loops pay off.
+
+**He shares an experiment that failed.** One chapter covers an Apple Search Ads test that didn't work. Most posts about AI workflows only show the wins. Including a failure makes the rest easier to believe.
+
+## Why do production apps need gates in the loop?
+
+Because App Store approval and "the app works for users" are different things. Apple's review checks guidelines and crashes. It doesn't check whether a new screen confuses people, whether a payment edge case charges someone twice, or whether a change quietly broke a flow nobody tested.
+
+Those are the things agents miss. In my experience, agents mostly miss UI and UX issues, and sometimes they break functionality outright. A loop that ships without a human looking at the app is a loop that ships those misses to every user, on schedule.
+
+For a side project or an experiment, that's a fair trade. Speed matters more than polish, and the blast radius is small. For an app with real users and real money, like the ones I work on at Appeneure, I want three kinds of gates in every loop.
+
+### 1. Limits the loop can't cross
+
+Some areas are off-limits to agents entirely. For us that's **payments and database migrations**. A mistake there hits real money and real data, and it's hard to undo.
+
+The important part is that this is enforced, not just written in a prompt. An instruction like "don't touch payments" is a request the model can forget. A deny rule in the agent's settings, plus required code owner review on GitHub, is a limit. I showed the exact setup in [how I use AI coding agents on production apps](/blog/ai-coding-agents-production-apps-workflow).
+
+### 2. Checks before every handoff
+
+The loop should test its own work before a person sees it. In the blog loop for this site, the agent has to lint and build, load the page, check that its internal links work, and confirm the news is recent at the original source. A draft that fails any of these never reaches me.
+
+The checks that matter most are the boring ones. In one case, the agent fact-checked its own draft and caught a sentence it had made up in my voice. It sounded right, and nobody would have spotted it. A rule that says "never invent experiences, client details or numbers," plus a check against sources, caught it. I wrote about that in [7 lessons from shipping with an AI coding agent](/blog/shipping-with-ai-coding-agent-lessons).
+
+### 3. A human decision at the gate
+
+Some steps wait for me, every time. On this site, a blog post can go live once its checks pass, but a change to the site itself doesn't. On December 17, the agent prepared the upgrade to the [patched Next.js version](/blog/nextjs-december-2026-security-release), ran the build and opened the pull request. Then it stopped and asked. It merged only after I said "merge it."
+
+That took me ten seconds. It's still the most important ten seconds in the loop, because it's where the person who answers for the result says yes.
+
+## Is "good enough" good enough?
+
+Sometimes, as long as it has a floor. One of the video's chapters is about volume and "good enough," and I agree that most work doesn't need to be perfect. Shipping often beats polishing forever.
+
+But loops have a specific failure mode: they drift. Each run looks fine on its own, and the problem only shows up across many runs. I saw it on this blog. Every daily post passed every check, but after a run of daily posts I noticed they all followed the same template: a release, an explainer, a how-to, an FAQ. The checklist I'd written was pushing every post toward the same shape. No single post was wrong. The loop was.
+
+So "good enough" needs two things:
+
+- **A floor per run:** tests pass, facts are checked, nothing in the off-limits areas changed.
+- **A look across runs:** every so often, read a batch of the loop's output together. Drift is invisible one run at a time.
+
+When you find a problem, don't just fix the output. Fix the rule that produced it, so the loop gets better instead of repeating the mistake.
+
+## How do you add gates to an AI agent loop?
+
+Before you schedule a loop, answer four questions:
+
+1. **What must it never touch?** Enforce that with permissions and code owners, not a prompt.
+2. **What must it check before handing off?** Build, tests, links, sources. Make the loop run them itself.
+3. **What waits for a human?** Anything that ships to users, spends money, or speaks in your name.
+4. **How will you notice drift?** Put a regular review of a batch of its output on your calendar.
+
+If the honest answer to the third question is "nothing", that's fine for a side project. Just make it a decision, not something you forgot.
+
+## FAQ
+
+### What is an AI agent loop?
+
+A system where an agent does a recurring job on a schedule or trigger, such as every morning or on every pull request, instead of a one-time task you prompt it for. You design the loop once and review its output, rather than doing the job yourself each time.
+
+### Can AI agents publish an app to the App Store on their own?
+
+Technically, yes. An agent can build, submit and publish if it has access. Whether it should depends on the stakes. For experiments it can be fine. For apps with real users and payments, keep a person reviewing the app before it ships, because App Store review doesn't catch UX problems or broken business logic.
+
+### How do you stop an AI agent loop from touching sensitive code?
+
+Use enforced limits, not instructions. In Claude Code, add deny rules such as `Edit(/src/payments/**)` to the project's settings, and require code owner review for those folders on GitHub, so nothing merges there without the right person.
+
+### How do you know if an AI agent loop is drifting?
+
+Read a batch of its output together on a regular schedule, not just one run at a time. Repeated patterns, sameness or a slow drop in quality only show up across runs. When you find one, change the rule that caused it.
+
+### Which tools can run AI agent loops?
+
+Claude Code can run scheduled tasks, and both Claude Code and Codex can run in CI to review pull requests. Most teams combine a scheduler or CI with an agent and a set of written rules. The tool matters less than the gates you put around it.
