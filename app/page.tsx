@@ -6,7 +6,9 @@ import {
   siAndroid,
   siApple,
   siAppstore,
+  siClaude,
   siCss,
+  siCursor,
   siExpo,
   siFirebase,
   siGit,
@@ -84,6 +86,8 @@ const skillIcons: Record<string, SimpleIcon> = {
   Git: siGit,
   "CI/CD": siGithubactions,
   "App Store & Play Store Deployment": siAppstore,
+  "Claude Code": siClaude,
+  Cursor: siCursor,
 };
 
 const marqueeTop: { label: string; icon?: SimpleIcon }[] = [
@@ -472,12 +476,17 @@ export default async function Home() {
             </div>
           </div>
 
-          <div className="mt-6 grid gap-4 md:grid-cols-3">
+          <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
             {principles.map((item, index) => (
-              <div key={item.title} className="tile glow-card">
+              <div key={item.title} className="tile glow-card flex flex-col">
                 <span className="principle-index">0{index + 1}</span>
                 <h3 className="mt-4 text-lg font-semibold tracking-tight text-foreground">{item.title}</h3>
                 <p className="mt-2 text-[15px] leading-6 text-muted">{item.body}</p>
+                {"href" in item ? (
+                  <Link href={item.href} className="mt-auto inline-flex items-center gap-1.5 pt-4 text-sm font-medium text-accent hover:underline">
+                    {item.linkLabel} <ArrowRight className="size-3.5" aria-hidden="true" />
+                  </Link>
+                ) : null}
               </div>
             ))}
           </div>

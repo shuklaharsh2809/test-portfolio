@@ -54,6 +54,7 @@ export const experience = {
     "Worked on **OneKey Notes**, an AI-powered React Native note-taking app with **1,500+ users**, from architecture through App Store and Google Play release.",
     "Worked on re-engineering the audio pipeline for 30-minute to 2-hour recordings, splitting audio into chunks and **processing them concurrently** to substantially cut transcription and AI-enhancement time.",
     "Delivered production features on **GoodHuman**, an NDIS workforce-management SaaS used by thousands: geolocation restrictions, push-notification improvements, and loading and data-rendering optimizations.",
+    "Used **Claude Code, Codex and Cursor** as a writer-and-reviewer setup on OneKey Notes and GoodHuman, with written frontend, backend and documentation conventions and hard limits (agents never touch payments or migrations), to speed up reviewing code from developers in other time zones.",
     "Resolved performance issues and defects in a **twice-weekly (Tue/Thu) release cycle**, across complex existing modules and business logic.",
     "Integrated OpenAI and Grok, REST APIs, and Firebase (Auth, Realtime Database, FCM) for AI features, auth, notifications, and real-time data.",
     "Implemented **RevenueCat** subscriptions and webhook integrations with Slack, WhatsApp, Jira, and Motion.",
@@ -286,6 +287,12 @@ export const principles = [
     title: "Work with the client",
     body: "Regular calls with Australian clients: turning requirements into shipped features, then supporting them in production.",
   },
+  {
+    title: "AI does the typing, I make the calls",
+    body: "I plan the requirements and business decisions. Agents write and review code under conventions and permission rules, and every change still gets a human review, because agents miss UI and UX issues.",
+    href: "/blog/ai-coding-agents-production-apps-workflow",
+    linkLabel: "How I use AI agents",
+  },
 ] as const;
 
 export const skills = [
@@ -302,8 +309,8 @@ export const skills = [
     items: ["Firebase Auth", "Realtime Database", "FCM", "REST APIs", "OpenAI API", "Grok API", "Google Maps / Places", "Geolocation", "Webhooks"],
   },
   {
-    label: "Tools & Engineering",
-    items: ["Git", "CI/CD", "Performance Optimization", "App Store & Play Store Deployment"],
+    label: "Tools, AI & Workflow",
+    items: ["Git", "CI/CD", "Performance Optimization", "App Store & Play Store Deployment", "Claude Code", "Codex", "Cursor", "AI Code Review", "Agent Guardrails"],
   },
 ] as const;
 
