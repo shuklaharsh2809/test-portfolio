@@ -1,0 +1,128 @@
+---
+title: 'Bun 1.5: Can It Replace tsc, ESLint and Prettier?'
+seoTitle: 'Bun 1.5: Replace tsc, ESLint and Prettier? What Breaks'
+summary: >-
+  Bun 1.5 adds a type checker, linter and formatter built in, plus breaking changes to Bun.serve and bun test. What it can replace, and what to check first.
+publishedAt: 2026-12-19
+draft: false
+tags:
+  - JavaScript
+  - TypeScript
+  - Developer Tools
+cover: /blog/bun-1-5-check-lint-fmt-breaking-changes/cover.jpg
+---
+**Bun 1.5, released on December 18, 2026, adds `bun check` (a TypeScript type checker), `bun lint` (a linter with 1,048 built-in rules), `bun fmt` (a Prettier-compatible formatter) and `bun compile` (native executables). On Bun's own benchmarks, they're several times faster than the tools they replace. It also changes defaults: `Bun.serve()` and `bun build` now run in production mode, and async assertions in `bun test` must be awaited.**
+
+You can try the new tools without switching runtimes, because they read your existing config files. Whether to drop `tsc`, ESLint and Prettier depends on one thing the speed numbers don't tell you: whether you get the same results. This post covers what's new, what breaks if you already run Bun, and how I'd test the switch.
+
+Everything here comes from the [Bun 1.5 release post](https://bun.com/blog/bun-v1.5). I couldn't run Bun 1.5 for this post, so the performance numbers below are Bun's own, not mine.
+
+![Bun 1.5 at a glance: bun check type checks with a TypeScript 7.1 port and reads tsconfig.json, bun lint runs 1,048 rules and reads ESLint and oxlint configs, bun fmt formats with Prettier-style config, and bun compile builds native executables. Breaking changes: Bun.serve and bun build default to production, and async assertions in bun test must be awaited](/blog/bun-1-5-check-lint-fmt-breaking-changes/at-a-glance.jpg)
+
+## What's new in Bun 1.5?
+
+The release covers everything since Bun 1.4.0. The headline is that Bun now ships its own versions of the tools most projects install separately:
+
+| New command | Replaces | Reads | Bun's benchmark |
+| --- | --- | --- | --- |
+| `bun check` | `tsc --noEmit` | `tsconfig.json` | 0.86 s vs 3.22 s for `tsc` 7.1 on Effect (905 files) |
+| `bun lint` | ESLint, oxlint | `eslint.config.*`, `.eslintrc.*`, `.oxlintrc.json` | 0.64 s vs 36.9 s for ESLint 10.16 on Effect |
+| `bun fmt` | Prettier, oxfmt | Prettier-style config | 26.9 ms vs 80.1 ms for oxfmt on Vite |
+| `bun compile` | Running from source | Your entry file | Express startup 78 ms to 22 ms |
+| `bun test` | Vitest | Vitest-style test files | 11.3 s vs 45.3 s for Vitest on 320 files |
+
+A few details matter more than the speed:
+
+- **`bun check` is a port of typescript-go**, the Go-based TypeScript 7 compiler, and it doesn't need the `typescript` package installed. It's on TypeScript 7.1, with no option to switch versions.
+- **`bun lint` includes type-aware rules** with `--type-aware` (62 of them). On Bun's benchmark it reported 10,653 of the 10,656 problems ESLint found.
+- **`bun test` now runs Vitest-style files without Vitest installed**, and adds jsdom and happy-dom environments. One trade-off: in Bun's own numbers, its peak memory was 5.96 GB against 3.38 GB for Vitest's forks mode.
+
+Other additions include HTTP/2 in `Bun.serve()` with `http2: true`, zip support in `Bun.Archive`, `Bun.diff`, `bun build --dts` for type declarations, and `import.meta.glob`. Bun also replaced 16 C and C++ libraries with Rust and stopped using libuv on Windows.
+
+## What breaks when you upgrade to Bun 1.5?
+
+If you already run Bun, these are the changes I'd check first. All of them fail quietly or change behavior rather than refusing to start.
+
+**1. `Bun.serve()` runs in production mode by default.** Development mode now needs `--hot` or `--watch`. Setting `NODE_ENV=development` no longer turns it on. If you relied on dev-mode error pages locally, start your server with `--watch`.
+
+**2. `bun build` builds for production by default**, whatever `NODE_ENV` says, even with `--watch`. Pass `--development` for a dev build.
+
+**3. Async assertions in `bun test` return a promise.** That covers `.resolves`, `.rejects` and `toThrow()` on async functions. Without `await`, the test moves on before the assertion runs:
+
+```ts
+import { expect, test } from "bun:test";
+
+test("rejects a bad token", async () => {
+  // Before 1.5 this worked without await. Now it must be awaited.
+  await expect(verifyToken("bad")).rejects.toThrow("invalid token");
+});
+```
+
+**4. Top-level `vi.mock()` and `jest.mock()` calls are hoisted above your imports**, as in Vitest and Jest. If a mock factory uses a top-level variable, wrap it in `vi.hoisted()`.
+
+**5. `"vitest"` is no longer an alias for `bun:test`.** Tests that import from `"vitest"` now get Vitest-style behavior, where the first test argument is the test context, not a `done` callback. Import from `bun:test` to keep the old behavior.
+
+**6. `bun check` moved to TypeScript 7.1.** Code that passed before can show new errors. If you use `incremental` or `composite`, it writes `tsconfig.bun-check.tsbuildinfo`, so add `*.tsbuildinfo` to `.gitignore`.
+
+**7. CSS output targets newer browsers:** Chrome and Edge 111, Firefox 114 and Safari 16.4. Bun no longer polyfills `light-dark()` or `:dir()`. Pass `--css-target` if you support older browsers.
+
+**8. Compressed output bytes changed** for gzip, deflate, Brotli and zstd. Anything that hashes compressed output gets a new hash, including the `bun pm pack` shasum.
+
+Some smaller changes are easy to miss:
+
+- `Bun.SQL` no longer reads the `PASSWORD` environment variable. Use `PGPASSWORD` or `MYSQL_PASSWORD`.
+- A missing `Bun.file()` in a `Bun.serve()` response is now a 404 instead of a 500.
+- In Bun Shell, `A=1 cmd` sets `A` only for that command.
+- On Windows, native addons that depended on libuv, such as zeromq 6 and deasync, no longer work.
+
+If you skipped Bun 1.4.1 to 1.4.5, read those changes too. One of them affects every API client: `fetch()` errors now use errno codes, so `ConnectionRefused` becomes `ECONNREFUSED`.
+
+## Should you replace tsc, ESLint and Prettier with Bun?
+
+**Try them now. Switch only after they agree with your current tools on your own code.** Bun's benchmarks are impressive, but a faster check that reports different errors isn't a drop-in replacement.
+
+Here's the order I'd test them in, cheapest first:
+
+1. **`bun fmt --check`.** Run it on a clean branch. If it wants to rewrite files Prettier already formatted, the configs don't match yet.
+2. **`bun check`.** Compare its errors with `tsc --noEmit` on the same commit. If you're still on TypeScript 6 for some tools, expect differences, because `bun check` only runs TypeScript 7.1. I wrote about that split in [the TypeScript 7.1 RC post](/blog/typescript-7-1-rc-api).
+3. **`bun lint`.** It reads your ESLint config, but compare the output rule by rule. Pay attention to framework plugins, such as the React Hooks and Next.js rules, and confirm the rules you depend on are covered.
+
+Run old and new side by side in CI for a while before removing anything. If you're adopting a strict rule at the same time, [ESLint bulk suppressions](/blog/eslint-bulk-suppressions-guide) keep the switch from turning into a cleanup project.
+
+## Does Bun 1.5 matter for Next.js and React Native apps?
+
+**Mostly through the tooling, not the runtime.** A Next.js app still builds with `next build`, and a React Native app still bundles with Metro. Bun 1.5 doesn't change that.
+
+Where it helps is everything around the app: installing packages, type checking, linting, formatting and running unit tests. Those are the steps that make CI slow. In Bun's own benchmark, a warm-cache install of a Next.js app with 364 packages takes 88.6 ms.
+
+For AI coding agents, fast checks matter even more. An agent that runs the type checker and linter after every change gets feedback much sooner, so it fixes its own mistakes before you see them. That's the kind of check I described in [how I use AI coding agents on production apps](/blog/ai-coding-agents-production-apps-workflow).
+
+## How do I upgrade to Bun 1.5?
+
+```bash
+bun upgrade
+```
+
+Or install it fresh with `curl -fsSL https://bun.sh/install | bash`, `npm install -g bun`, or Homebrew with `brew install oven-sh/bun/bun`. Pin the version in CI and upgrade on a branch, so the breaking changes above show up in a PR rather than in production.
+
+## FAQ
+
+### When was Bun 1.5 released?
+
+December 18, 2026. It covers everything since Bun 1.4.0 and includes breaking changes.
+
+### What is bun check?
+
+A TypeScript type checker built into Bun. It's a port of the Go-based TypeScript 7 compiler, reads your `tsconfig.json`, and doesn't need the `typescript` package. It always uses TypeScript 7.1.
+
+### Can bun lint use my ESLint config?
+
+It reads `eslint.config.*` and `.eslintrc.*` files, as well as oxlint configs. It has 1,048 built-in rules. Compare its output with ESLint on your own code before switching, especially for framework plugins.
+
+### Why did my bun test assertions stop working in Bun 1.5?
+
+`.resolves`, `.rejects` and `toThrow()` on async functions now return a promise. Add `await` before `expect(...)`, or the test finishes before the assertion runs.
+
+### Why does Bun.serve() no longer show dev error pages?
+
+In Bun 1.5, `Bun.serve()` runs in production mode unless you start it with `--hot` or `--watch`. `NODE_ENV=development` no longer enables development mode.
