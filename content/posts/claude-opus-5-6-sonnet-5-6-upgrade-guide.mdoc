@@ -1,0 +1,160 @@
+---
+title: 'Claude Opus 5.6 and Sonnet 5.6: What Breaks When You Upgrade'
+seoTitle: 'Claude Opus 5.6 and Sonnet 5.6: What Breaks When You Upgrade'
+summary: >-
+  Claude Opus 5.6 and Sonnet 5.6 launched Dec 21, 2026 at the same prices. What changed, which API requests now fail, and how to upgrade an app safely.
+publishedAt: 2026-12-22
+draft: false
+tags:
+  - AI
+  - Claude
+  - AI Agents
+  - TypeScript
+cover: /blog/claude-opus-5-6-sonnet-5-6-upgrade-guide/cover.jpg
+---
+**Anthropic released Claude Opus 5.6 and Claude Sonnet 5.6 on December 21, 2026. The API IDs are `claude-opus-5-6` and `claude-sonnet-5-6`, and prices haven't changed: $4/$20 per million input/output tokens for Opus and $2/$10 for Sonnet. Both models score much higher than 5.5 on coding benchmarks. Switching isn't just a model-string change, though. On Opus 5.6, requests from organizations without 30-day data retention return a 400. Sonnet 5.6 can't turn thinking off, and its default effort drops from `high` to `medium`. On both, editing earlier turns of a conversation now returns an error by default.**
+
+I use Claude every day, through Claude Code and in apps we ship at Appeneure. So my question on release day wasn't "is it smarter?" but "what will break if we change the model string?" This post answers that from Anthropic's [announcement](https://www.anthropic.com/claude-opus-5-6-and-sonnet-5-6), the [Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/whats-new-opus-5-6) and [Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/whats-new-sonnet-5-6) "what's new" pages, the [pricing page](https://platform.claude.com/docs/en/about-claude/pricing) and [GitHub's changelog](https://github.blog/changelog/2026-12-21-claude-opus-5-6-and-claude-sonnet-5-6-in-github-copilot/).
+
+> **Not tested yet:** I haven't run production traffic on either model. Everything below comes from Anthropic's and GitHub's published pages, read on December 22, 2026. The benchmark numbers are Anthropic's own.
+
+![What changes from Claude 5.5 to 5.6: Opus 5.6 needs 30-day data retention or returns a 400; Sonnet 5.6 always thinks and defaults to medium effort; both reject edited earlier turns by default](/blog/claude-opus-5-6-sonnet-5-6-upgrade-guide/what-breaks.jpg)
+
+## What's new in Claude Opus 5.6 and Sonnet 5.6?
+
+Anthropic calls Opus 5.6 "a substantial improvement on Claude Opus 5.5," available at the same price. The announcement says it's "more conscientious than Opus 5.5, reading sources deeply and doing more to check its work," and that it shows "particular improvements in vision and spatial awareness," including front-end web work and dense charts. The docs describe it as "built for long-running agentic coding and knowledge work."
+
+Sonnet 5.6 "shows greatly improved intelligence compared with Claude Sonnet 5.5" and is described as "more dependable on high-volume work." It's now the default model on claude.ai's Free plan.
+
+Both have a 1M-token context window and 128K max output. Prices per million tokens:
+
+| Model | Input | Output | Cache hits | Batch (in / out) |
+| --- | --- | --- | --- | --- |
+| Claude Opus 5.6 | $4 | $20 | $0.20 | $2 / $10 |
+| Claude Sonnet 5.6 | $2 | $10 | $0.10 | $1 / $5 |
+
+They're on the Claude API, Amazon Bedrock (`global.anthropic.claude-opus-5-6`), Google Cloud, Microsoft Foundry and Claude Platform on AWS. On Foundry, Opus 5.6 needs the "Hosted on Anthropic" option.
+
+There's also a holiday promotion. Anthropic is "increasing usage limits up to 2x for customers on eligible paid plans from December 21 to January 3."
+
+## How much better is it at coding?
+
+These are Anthropic's numbers, at each model's highest reported effort unless the table says otherwise:
+
+| Benchmark | Opus 5.6 | Opus 5.5 | Sonnet 5.6 | Sonnet 5.5 |
+| --- | --- | --- | --- | --- |
+| FrontierCode 2.0 (agentic coding) | 57.6% | 47.3% | 52.1% | 42.2% |
+| Terminal-Bench 4.1 | 73.0% | 69.2% | 67.9% | 68.8% |
+| BenchCAD 2.1 (visual reasoning) | 91.4% | 65.3% | 82.0% | 60.9% |
+| AutomationBench 1.5 | 63.0% | 27.0% | 50.0% | 35.0% |
+
+Two details matter more than the headline scores.
+
+First, cost. Anthropic says that "at Medium effort, Opus 5.6 scores 56% to Opus 5.5's 31% at a lower cost per rollout." If that holds on your tasks, you get a better model and a lower bill.
+
+Second, Sonnet 5.6 isn't better everywhere. It scores slightly *lower* than Sonnet 5.5 on Terminal-Bench 4.1 (67.9% vs 68.8%). Anthropic also says it "pulls more tools into its context and costs around 10% more at default levels in Claude Code." For high-volume app features where Sonnet 5.5 already works well, run your own evals before you switch.
+
+## What breaks when you switch from Opus 5.5 to Opus 5.6?
+
+The good news first: Opus 5.6 "accepts the same thinking, effort, and tool choice settings as Claude Opus 5.5." Effort still defaults to `medium`. These are the changes that can turn working requests into errors:
+
+1. **30-day data retention is required.** "On the Claude API, a request that doesn't meet this requirement returns a 400 error." Opus 5.5 had no such requirement. If your organization runs with zero data retention, Opus 5.6 won't answer unless you're one of the "eligible organizations." On Google Cloud you get a 403 until data sharing is turned on.
+2. **Editing earlier turns returns an error by default.** If your app rewrites old messages before resending the conversation (trimming tool results, redacting PII, summarizing old turns in place), you'll get a 400 that says the thinking is "bound to a different conversation." Only add new messages to the end of the history.
+3. **Strict structured outputs.** Most nonstandard JSON Schema keywords, such as `nullable`, now return a 400. Schemas generated by older Zod or OpenAPI tools often contain them. If the model can't produce output that matches the schema, the response ends with the new `schema_enforcement_failed` stop reason. Your code has to handle that.
+4. **MCP server names with a colon** (like `localhost:8080`) return a 400.
+5. **The old computer-use tool** `computer_20251124` returns a 400. Use `computer_toolset_20260801`.
+
+The request rules haven't changed: leave out `temperature`, `top_p` and `top_k`, use `tool_choice` `auto` or `none` (you can't force a specific tool), and don't prefill the assistant turn.
+
+## What breaks when you switch from Sonnet 5.5 to Sonnet 5.6?
+
+Sonnet has more changes, because Sonnet 5.5 still let you turn thinking off:
+
+1. **Thinking is always on.** "Claude Sonnet 5.6 runs every request with adaptive thinking." The `between_tools` setting that turned thinking off on Sonnet 5.5 now returns a 400. Send `thinking: { type: "adaptive" }` or leave the field out.
+2. **Default effort drops to `medium`.** "It defaults to `medium` effort, whereas Claude Sonnet 5.5 defaults to `high`." If you never set effort, your requests quietly get less thinking after the upgrade. Set it explicitly.
+3. **Thinking counts toward `max_tokens`**, and responses can start with thinking blocks. If your code reads `content[0].text` or uses a tight `max_tokens`, check both.
+4. **Editing earlier turns and strict structured outputs** work the same as on Opus 5.6 above.
+5. **The advisor tool** rejects Sonnet 5.5 as an advisor.
+
+Here's a typical Sonnet 5.5 request and the same request updated for 5.6:
+
+```ts
+// Before: Sonnet 5.5 with thinking off for a fast UI feature
+const res = await client.messages.create({
+  model: "claude-sonnet-5-5",
+  max_tokens: 1024,
+  thinking: { type: "between_tools" }, // 400 on Sonnet 5.6
+  messages,
+});
+
+// After: Sonnet 5.6, effort set explicitly, room for thinking
+const res = await client.messages.create({
+  model: "claude-sonnet-5-6",
+  max_tokens: 4096,                // thinking now counts toward this
+  thinking: { type: "adaptive" },  // or leave it out
+  output_config: { effort: "low" }, // the default is now "medium"
+  messages,
+});
+
+if (res.stop_reason === "refusal") {
+  // a safety classifier declined; show a fallback message
+}
+const text = res.content
+  .filter((b) => b.type === "text")
+  .map((b) => b.text)
+  .join("");
+```
+
+If you used thinking-off for speed, `low` effort is the closest option. Measure latency before you ship, because it won't be identical.
+
+## Will some requests get refused or rerouted?
+
+Yes, in a few narrow areas. Anthropic says that "a classifier (an automated screening system) will redirect a potentially harmful query to a less capable model." Biology requests blocked on Opus 5.6 go to Opus 5, and blocked Sonnet 5.6 requests go to Sonnet 5.5. Some cryptography requests go to the 5.5 models. Opus 5.6 also launches with a classifier that "blocks research on pretraining large language models."
+
+On the API, a declined request is "a normal response with stop_reason: "refusal"." Most app features (chat, support, summaries, code help) won't hit these categories. Still, check `stop_reason` before you read the content, so a refusal shows the user a message instead of an empty bubble. Anthropic also offers a server-side fallback (in beta) that can retry on Opus 5.5.
+
+## How do you use Opus 5.6 in GitHub Copilot?
+
+Both models are generally available in Copilot, with a gradual rollout. Opus 5.6 is on Copilot Pro+, Max, Business and Enterprise. Sonnet 5.6 is also on Pro. You'll find them in the model picker in VS Code, Visual Studio, JetBrains IDEs, Xcode, Eclipse, Copilot CLI, the cloud agent, github.com and GitHub Mobile.
+
+The catch for teams: "Claude Opus 5.6 requires data retention by default to operate Anthropic's safety classifiers." For organizations without zero data retention, "Claude Opus 5.6 is off by default." An admin has to read the data retention notice and enable the Claude Opus 5.6 policy in Copilot settings. GitHub says the retained data "isn't used to train Anthropic's models." If you're on a client project with strict data rules, check with the client before anyone turns this on.
+
+I covered how we split work between AI reviewers in [GitHub Copilot code review with multiple reviewers](/blog/github-copilot-code-review-multiple-reviewers). A stronger model changes how much you can trust the first pass. It doesn't remove the human review.
+
+## Should you upgrade now?
+
+My plan for our apps at Appeneure:
+
+1. **Opus 5.5 → Opus 5.6:** upgrade soon, after checking data retention and searching the code for any history editing. Same price, the same settings carry over, and Anthropic's cost-per-score chart points the right way.
+2. **Sonnet 5.5 → Sonnet 5.6:** run evals first. Thinking-off is gone, the default effort changed, and Anthropic's own Terminal-Bench score dipped. Set `effort` explicitly and compare latency and cost per request.
+3. **Coding agents (Claude Code, Copilot):** try Opus 5.6 on real tasks this week while the 2x limits last. Keep the same rules we always use: agents don't touch payments or migrations, and every change gets a human review. I wrote that setup up in [how I use AI coding agents on production apps](/blog/ai-coding-agents-production-apps-workflow).
+
+Before you change the model string, search your codebase for these:
+
+```bash
+grep -rnE "between_tools|temperature|top_p|top_k|nullable|computer_20251124|tool_choice" src/
+```
+
+Each match needs a look. Most will be fine, but this is a quick way to find the requests that will start returning 400s. If you're building agent loops with slow tools, the history rules also apply to [async tools in the Claude API](/blog/claude-api-async-tools-typescript).
+
+## FAQ
+
+### When were Claude Opus 5.6 and Sonnet 5.6 released?
+
+Anthropic released both on December 21, 2026. They're on the Claude API, Amazon Bedrock, Google Cloud, Microsoft Foundry and Claude Platform on AWS, and in GitHub Copilot the same day.
+
+### What are the model IDs for Claude Opus 5.6 and Sonnet 5.6?
+
+`claude-opus-5-6` and `claude-sonnet-5-6`, with no date suffix. On Amazon Bedrock they're `global.anthropic.claude-opus-5-6` and `global.anthropic.claude-sonnet-5-6`.
+
+### How much does Claude Opus 5.6 cost?
+
+$4 per million input tokens and $20 per million output tokens, the same as Opus 5.5. Sonnet 5.6 is $2 and $10. Both have a 1M-token context window at standard pricing, and the Batch API halves the price.
+
+### Can I turn off thinking on Claude Sonnet 5.6?
+
+No. Sonnet 5.6 always uses adaptive thinking, and the `between_tools` setting that turned it off on Sonnet 5.5 returns a 400. Use `output_config.effort` set to `low` for faster, cheaper responses.
+
+### Why does Claude Opus 5.6 return a 400 error about data retention?
+
+Opus 5.6 needs 30-day data retention so Anthropic's safety classifiers can run. Organizations without it get a 400 on the Claude API, unless Anthropic has marked them eligible. Opus 5.5 doesn't have this requirement.
