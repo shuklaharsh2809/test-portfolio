@@ -1,0 +1,115 @@
+---
+title: 'Vercel AI Gateway Auto Routing: Should It Pick Your Model?'
+seoTitle: 'Vercel AI Gateway Auto Routing: Should It Pick Your Model?'
+summary: >-
+  Vercel AI Gateway Auto Routing picks a model per request with vercel/auto. How it decides, what it costs, its limits, and when to use it in a real app.
+publishedAt: 2026-12-27
+draft: false
+tags:
+  - AI
+  - AI Agents
+  - Next.js
+  - TypeScript
+cover: /blog/vercel-ai-gateway-auto-routing/cover.jpg
+---
+**Vercel AI Gateway Auto Routing, released in public beta on December 26, 2026, lets you send `vercel/auto` as the model name. For each request, AI Gateway picks the model. A small decision model, `vercel/decision`, sorts the latest message into one of four tiers: Light, Standard, Advanced or Frontier. The gateway then sends the request to the most suitable model it can use at that tier, taking price and prompt caching into account. There's no routing surcharge, but each request can bill twice: once for the decision call and once for the routed request. My take: it's a good fit for chat assistants and coding agents where requests vary a lot. It's a poor fit for app features that need the same model, the same output and clear data rules every time.**
+
+Most apps we build at Appeneure call an AI model for a few very different jobs. A user asks a simple question, a background job extracts fields from text, an agent plans a multi-step change. Picking one model for all of them means overpaying for the easy work or underpowering the hard work. Auto Routing is Vercel's answer to that. This post explains how it works from the [changelog](https://vercel.com/changelog/auto-routing-now-available-on-ai-gateway) and the [Auto Routing docs](https://vercel.com/docs/ai-gateway/models-and-providers/auto-routing), and where I would and wouldn't use it.
+
+> **Not tested yet:** it's a one-day-old public beta and I haven't run it in a project. Everything here comes from Vercel's changelog and docs, read on December 27, 2026. The code follows the documented field names but hasn't been run.
+
+![How Vercel AI Gateway Auto Routing works: your app sends vercel/auto; the vercel/decision model rates the message as Light, Standard, Advanced or Frontier; the gateway filters and ranks candidate models by capability and cache-adjusted price; the request goes to the chosen model; while the cache is warm, follow-up turns stay on that model](/blog/vercel-ai-gateway-auto-routing/how-it-routes.jpg)
+
+## How does Auto Routing decide which model to use?
+
+There are two steps.
+
+1. **Rate the request.** The decision model reads the latest user message plus recent context and sorts it into a tier. The docs describe the tiers roughly like this: Light for mechanical single-step tasks, Standard for routine engineering or writing, Advanced for reasoning with some ambiguity, and Frontier for hard, open-ended or high-stakes work. Vercel is clear that "`vercel/decision` never answers your prompt itself." It only rates.
+2. **Pick a model.** The gateway drops candidates that can't handle the request (for example, a context window that's too small) or that your team's settings block. It ranks the rest by capability first and cache-adjusted price second. The more likely a request is Frontier, the less price matters.
+
+Vercel doesn't publish a fixed list of which models sit in each tier. The current targets are shown on the Auto Routing page in your dashboard, and the model names in the docs examples are marked as illustrative. So the model behind a tier can change without you deploying anything.
+
+## How does caching affect routing?
+
+Auto Routing is built around prompt caching, which is the right call. Switching models mid-conversation throws away the cached prompt, and a cache miss on a long conversation can cost more than whatever you saved with a cheaper model.
+
+So while the cache is warm, the conversation stays on the same model and provider. Turns that only return tool results stay on the same model with no decision call. Once the cache goes cold, the next user message is rated again and can move to a cheaper model. If you'd rather rate every request, you can set `sessionAffinity: false` in the gateway provider options.
+
+This matters for agent loops in particular. An agent can make dozens of tool calls on one task, and you don't want the model changing in the middle of it. I wrote about keeping long agent loops under control in [AI SDK agent context compaction](/blog/ai-sdk-agent-context-compaction).
+
+## How do you use vercel/auto with the AI SDK?
+
+You need AI SDK 6 or later. The docs say "AI Gateway refuses AI SDK 5 requests to `vercel/auto`." The model name is the only change:
+
+```ts
+import { generateText } from "ai";
+
+const result = await generateText({
+  model: "vercel/auto",
+  prompt: "Summarize this support ticket in two sentences: ...",
+});
+
+// Which model actually answered
+const routing = result.providerMetadata?.gateway?.routing;
+console.log(routing?.canonicalSlug, routing?.finalProvider);
+```
+
+Log those two fields from day one. Without them, the first time a user reports a strange answer, you won't know which model wrote it. The metadata also includes the decision outcome (`rated`, `pin`, `skipped`, `timeout`, `unavailable` or `failed`) and which candidates were dropped.
+
+It also works with the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages APIs through the gateway URL, so non-AI-SDK backends can use it too. In coding agents like Claude Code, you can steer it in plain language: "Use your smartest model", "Switch to a lower intelligence model" or "Go back to auto".
+
+## What does Auto Routing cost?
+
+"There is no routing surcharge," and there's no subscription fee. But a request can be billed as up to two standard requests: the decision call, when one runs, and the routed request itself. On short, cheap requests, that decision call can be a noticeable share of the cost. On long agent conversations, it mostly doesn't run, because warm-cache turns skip it.
+
+There's a latency cost too. The decision call gets 1.5 seconds to answer. If it times out or fails, the gateway falls back to a fixed estimate that leans toward Standard. For a chat UI that streams, a short extra wait before the first token is usually fine. For something like autocomplete, it probably isn't.
+
+## What are the limitations?
+
+From the docs:
+
+- **No BYOK.** "Bring Your Own Key (BYOK) is not currently supported." If you have your own contracts or credits with a provider, Auto Routing won't use them.
+- **You can't pick a model by name.** "You can't pick a specific model by name." When a user asks to switch, it moves one step up or down, or jumps to the top target.
+- **You can't edit the target list directly.** You can only narrow it with your team's model and provider allowlists.
+- **Text only.** HTTP text requests only. Non-language requests return a 400, and batch jobs and WebSocket connections aren't supported.
+- **Zero data retention isn't the default.** Target calls don't require ZDR unless you ask. You can set `zeroDataRetention: true` and `disallowPromptTraining: true` in the gateway provider options for each request.
+
+That last point is the one I'd check first on client work. If a client's contract says their data only goes to certain providers, a router that can send requests to any allowed model needs a strict allowlist and ZDR turned on before it goes anywhere near production.
+
+## When should you use Auto Routing in a production app?
+
+Here's how I'd decide for our apps:
+
+| Use case | Auto Routing? | Why |
+| --- | --- | --- |
+| In-app chat assistant | Good fit | Questions range from trivial to hard; streaming hides the extra latency |
+| Coding agents for the team | Good fit | Warm-cache pinning keeps agent loops on one model; easy plain-language steering |
+| Structured extraction (forms, receipts, tickets) | Use a fixed model | You test the output shape against one model; a silent model change can break parsing |
+| Features with strict client data rules | Use a fixed model, or a strict allowlist + ZDR | You need to know exactly which provider sees the data |
+| Low-latency UI (autocomplete, suggestions) | Use a fixed fast model | The decision call adds up to 1.5 seconds |
+
+The common thread: Auto Routing trades predictability for cost and convenience. That's a good trade where answers are read by a person who can judge them. It's a bad trade where answers are parsed by code, or where a model change needs a review first. We test model changes like code changes, and I covered why in the [Claude Opus 5.6 and Sonnet 5.6 upgrade guide](/blog/claude-opus-5-6-sonnet-5-6-upgrade-guide). A router that changes models for you skips that step, so you have to make up for it with logging.
+
+If you call the gateway from a React Native app, keep the request on your server. The `AI_GATEWAY_API_KEY` must never ship in the app bundle. See [how to keep AI API keys out of React Native apps](/blog/react-native-ai-api-key-security).
+
+## FAQ
+
+### What is Vercel AI Gateway Auto Routing?
+
+It's a public beta feature, released on December 26, 2026, that picks a model for each request when you use `vercel/auto` as the model name. A decision model rates the request as Light, Standard, Advanced or Frontier, and the gateway sends it to the most suitable allowed model, considering capability, price and caching.
+
+### Does Auto Routing cost extra?
+
+There's no routing surcharge or subscription fee. Each request can be billed as up to two standard requests: the decision call, when one runs, and the routed request. Turns that continue on a warm cache usually skip the decision call.
+
+### Which AI SDK version does vercel/auto need?
+
+AI SDK 6 or later. AI Gateway refuses AI SDK 5 requests to `vercel/auto`. It also works with the OpenAI Chat Completions, OpenAI Responses and Anthropic Messages APIs through the gateway.
+
+### How do I know which model answered?
+
+Read `providerMetadata.gateway.routing.canonicalSlug` and `finalProvider` from the AI SDK result. With Chat Completions, it's in `choices[0].message.provider_metadata.gateway`. Log it for every request so you can debug strange answers.
+
+### Can I use my own API keys with Auto Routing?
+
+No. Bring Your Own Key isn't supported yet, so requests are billed through AI Gateway, not your own provider accounts. You also can't choose a specific model by name while using `vercel/auto`.
