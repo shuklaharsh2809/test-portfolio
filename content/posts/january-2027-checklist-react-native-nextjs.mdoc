@@ -1,0 +1,126 @@
+---
+title: 'Before January 2027: A Checklist for React Native and Next.js Teams'
+seoTitle: 'January 2027 Checklist for React Native and Next.js Teams'
+summary: >-
+  Eight things React Native, Expo and Next.js teams should check before January 2027: app store rules, Next.js 17, Expo SDK 59, Node and TypeScript.
+publishedAt: 2026-12-28
+draft: false
+tags:
+  - React Native
+  - Next.js
+  - Expo
+  - Mobile
+cover: /blog/january-2027-checklist-react-native-nextjs/cover.jpg
+---
+**Several deadlines and releases land in the first weeks of January 2027. On January 1, Apple starts sharing age ranges for new California accounts. Android developer verification begins enforcement with Google Play and six other stores. Expo SDK 59 is due to go stable in early January. And Next.js 17, planned for early 2027, will remove webpack. The quickest wins this week: patch Next.js to 16.5.2 or 15.5.31, move Node.js to a supported patch, and try your app on the Expo SDK 59 beta on a branch.**
+
+The last week of December is quiet, which makes it a good time to check what's coming before it's urgent. This is the list I'm working through for the React Native and Next.js apps we maintain at Appeneure. Each item links to the official source. Where I covered something in more detail, I link to that post too.
+
+![The January 2027 checklist: app stores (Apple age checks for California from January 1, Android developer verification enforcement), frameworks (Expo SDK 59 stable, Next.js 17 removes webpack, Next.js security patches), and tooling (Node.js patches, TypeScript 7.1, React Native binary downloads)](/blog/january-2027-checklist-react-native-nextjs/checklist.jpg)
+
+## 1. Does Apple's age assurance affect your iOS app?
+
+Apple's [age assurance page](https://developer.apple.com/support/age-assurance/), updated on December 23, lists new state and country rules. The next date is **January 1, 2027, in California**. From then, age categories are shared automatically for Apple Accounts created on or after that date (iOS, iPadOS or macOS 27.3 or later). Texas rules have applied since June 4, 2026. Alabama's law also takes effect on January 1, but Apple says it's pausing its rollout there while rule-making is pending.
+
+Apple is direct about who's responsible: "Yes, developers are responsible for their own age restrictions." In covered regions, "you must check the age of the people using your app."
+
+What to do:
+
+- Use the **Declared Age Range** API to check whether a user is in a region with age obligations and get their age category where required.
+- For minors, use **PermissionKit's** Significant Change API to ask a parent or guardian to approve significant app updates. Handle consent being withdrawn: you can get a `RESCIND_CONSENT` notification through App Store Server Notifications.
+- Build with Xcode 26.2 or later and test in the Sandbox environment.
+
+These are native Swift APIs, so a React Native app needs a native module to call them. If your app has accounts, age-gated content or a younger audience, plan that work now.
+
+## 2. Do your Android APKs need developer verification?
+
+Google's developer verification goes global **in January 2027**, starting with Google Play, Galaxy Store, Honor, Oppo, Xiaomi, Transsion and Vivo, then expanding to all installation sources over the following months. Play apps that use Play App Signing are registered automatically. APKs you sign and share yourself, with testers, clients or users outside Play, need their package name and signing key registered.
+
+I wrote a full checklist for React Native and Expo teams in [Android developer verification goes global in January 2027](/blog/android-developer-verification-2027-react-native).
+
+## 3. Is your app ready for Expo SDK 59?
+
+Expo SDK 59 entered beta on December 16 with React Native 0.89.1, and the stable release is planned for early January. Some of its breaking changes produce no error. On Android, for example, `expo-audio` stops requesting audio focus by default, so audio can keep playing through a phone call.
+
+Try the beta on a branch now, and don't ship it to production yet. The list of quiet changes and a search command are in [Expo SDK 59 beta: the breaking changes that fail quietly](/blog/expo-sdk-59-beta-breaking-changes).
+
+## 4. Are you still using webpack with Next.js?
+
+On December 16, the Next.js team [announced](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack): "In early 2027, Next.js 17 will make Turbopack the only bundler in Next.js and remove support for webpack." They say over 90% of Next.js 16 production builds and dev sessions already use Turbopack.
+
+If you don't have a custom webpack config, "upgrading to Next.js 16.5 and removing `--webpack` from your scripts is usually all it takes to switch over." Check your scripts:
+
+```bash
+grep -n "\-\-webpack" package.json
+grep -n "webpack" next.config.*
+```
+
+If you do have a custom `webpack()` config, plugins or loaders, test them on Turbopack now. Use the [Turbopack migration guide](https://nextjs.org/docs/app/guides/migrating/turbopack), and report blockers in the [migration discussion](https://github.com/vercel/next.js/discussions/103420). Next.js 16 will get critical fixes and security updates "for at least 18 months after Next.js 17 ships (through late 2028)," so you have time, but not forever.
+
+## 5. Is Next.js patched for the December security release?
+
+Next.js fixed eight vulnerabilities on December 15: five high and three medium severity. Upgrade to **16.5.2** on Next.js 16 or **15.5.31** on Next.js 15. Some only matter when you self-host, and one only on Vercel. See [Next.js December 2026 security release: what to patch](/blog/nextjs-december-2026-security-release) for which ones apply to your setup.
+
+```bash
+npm ls next
+```
+
+## 6. Is every Node.js process on a supported patch?
+
+Node2Shell (CVE-2026-111497) is on CISA's list of vulnerabilities exploited in the wild, and the November security release fixed seven more high-severity issues. Use **22.23.5, 24.22.3 or 26.13.1 or later**. Node 20 and other end-of-life lines get no fixes.
+
+Don't stop at your servers. Old Node versions also hide in Docker images, CI workflows, pinned `.nvmrc` files and long-running servers. The full list is in [Node2Shell: patch your Node.js servers now](/blog/node2shell-nodejs-brotli-cve-2026-111497).
+
+```bash
+node -v
+grep -rnE "node-version|FROM node" .github/workflows Dockerfile* .nvmrc 2>/dev/null
+```
+
+## 7. Should you upgrade to TypeScript 7.1?
+
+TypeScript 7.1 was [released on December 17](https://devblogs.microsoft.com/typescript/announcing-typescript-7-1/). It's the first 7.x release with a programmatic API, plus content mappers for `.vue`, `.svelte` and `.astro` files and a stable `--target es2026`.
+
+The new API isn't the old one, so tools that relied on TypeScript's API need porting work. When I tested the RC, `next build` worked, but typescript-eslint, Angular and Vue still needed TypeScript 6. Check each of your tools before you drop TypeScript 6. My notes on that are in [TypeScript 7.1 RC: the new API, and can you drop TypeScript 6 yet?](/blog/typescript-7-1-rc-api).
+
+## 8. Can your CI reach repo.reactnative.dev?
+
+React Native's precompiled binaries now come from repo.reactnative.dev instead of straight from Maven Central. Versions 0.88 and later ask it first; older versions reach it through a redirect. If your network only allows Maven Central, builds can fail. If your CI doesn't cache Gradle, builds download hundreds of megabytes every time. Allow the domain and turn on caching. Details are in [React Native binaries now download from repo.reactnative.dev](/blog/react-native-binary-downloads-repo-reactnative-dev).
+
+## What about AI coding tools?
+
+One date to know: Anthropic's 2x usage limits on eligible paid plans run from December 21 to **January 3**, so this week is a cheap time to try Claude Opus 5.6 on real tasks. If your team uses it through GitHub Copilot, an admin has to enable it in Copilot settings first. On the API, check data retention before you switch. Both are covered in the [Claude Opus 5.6 and Sonnet 5.6 upgrade guide](/blog/claude-opus-5-6-sonnet-5-6-upgrade-guide).
+
+## The checklist
+
+| Item | Deadline | Who needs to act |
+| --- | --- | --- |
+| Apple age assurance (California) | January 1, 2027 | iOS apps with accounts or a young audience |
+| Android developer verification | January 2027 | Anyone sharing APKs outside Play |
+| Expo SDK 59 | Stable in early January | Expo apps; test the beta now |
+| Remove webpack from Next.js | Next.js 17, early 2027 | Apps with `--webpack` or a custom webpack config |
+| Next.js 16.5.2 / 15.5.31 | Now | Every Next.js app |
+| Node.js 22.23.5 / 24.22.3 / 26.13.1 | Now | Every Node process, including CI |
+| TypeScript 7.1 | When your tools support it | Projects using the TypeScript API |
+| repo.reactnative.dev access | Now | React Native CI behind a firewall |
+
+## FAQ
+
+### When does Next.js 17 remove webpack?
+
+The Next.js team says Next.js 17 will ship in early 2027 and make Turbopack the only bundler. No exact date has been announced. Next.js 16 gets critical fixes and security updates for at least 18 months after Next.js 17 ships, through late 2028.
+
+### What changes for iOS apps in California on January 1, 2027?
+
+From January 1, 2027, Apple shares age categories automatically for Apple Accounts created in California on or after that date, on iOS, iPadOS and macOS 27.3 or later. Developers are responsible for their own age restrictions and can read the age category with the Declared Age Range API.
+
+### When is Expo SDK 59 stable?
+
+Expo says the stable release is planned for early January 2027. The beta has been available since December 16, 2026, with React Native 0.89.1. Test it on a branch, not in production.
+
+### Which Node.js versions should I run in January 2027?
+
+Node.js 22.23.5, 24.22.3 or 26.13.1 or later. They include the Node2Shell fix and the November 2026 security fixes. Node.js 20 and other end-of-life versions get no security fixes.
+
+### Do I need to do anything for Android developer verification if I only use Google Play?
+
+Usually not. Apps on Google Play that use Play App Signing are registered automatically. You need to act if you sign and share APKs yourself outside Play, for example with testers or clients.
