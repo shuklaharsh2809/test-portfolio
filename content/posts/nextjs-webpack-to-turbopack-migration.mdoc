@@ -1,0 +1,160 @@
+---
+title: 'I Moved My Next.js Site from webpack to Turbopack Before Next.js 17'
+seoTitle: 'Migrate Next.js from webpack to Turbopack Before Next.js 17'
+summary: >-
+  Next.js 17 removes webpack in early 2027. How to find what ties you to it, what Turbopack replaces, and my real build-time and bundle-size results.
+publishedAt: 2026-12-28
+draft: false
+tags:
+  - Next.js
+  - Performance
+  - Upgrades
+  - Web
+cover: /blog/nextjs-webpack-to-turbopack-migration/cover.jpg
+---
+**Next.js 17, planned for early 2027, will make Turbopack the only bundler and remove webpack support. If your `package.json` has `next build --webpack` and you have no custom `webpack()` config, migrating usually means deleting that flag. I did exactly that on this site. On my machine, clean production builds dropped from about 12 seconds to about 7. All 72 pages came out the same, and screenshots matched pixel for pixel. The one cost: each page now loads about 2% more JavaScript.**
+
+While writing [this morning's January 2027 checklist](/blog/january-2027-checklist-react-native-nextjs), I checked this portfolio's own `package.json` and found this:
+
+```json
+"dev": "next dev",
+"build": "next build --webpack",
+```
+
+So the site was in the minority. The Next.js team [says](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack) Turbopack already powers "90.4% of production builds and 91.0% of development sessions" on Next.js 16. The flag came in with a big redesign commit back in April, and the commit doesn't say why. Worse, `next dev` was already using Turbopack, so I was testing the site on one bundler and shipping it on another.
+
+Here's how I checked what was tying the site to webpack, what I measured after switching, and how to handle the harder cases from the official [Turbopack migration guide](https://nextjs.org/docs/app/guides/migrating/turbopack).
+
+![My webpack vs Turbopack results on this site with Next.js 16.5.2: clean build time about 12 seconds vs about 7, compile step 5.3 seconds vs 2.4, 72 pages in both, homepage JavaScript 189.7 KB vs 193.6 KB gzipped, and no visual difference](/blog/nextjs-webpack-to-turbopack-migration/results.jpg)
+
+## When does Next.js remove webpack?
+
+The Next.js team [announced on December 16](https://nextjs.org/blog/deprecating-webpack-support-as-nextjs-moves-to-turbopack): "In early 2027, Next.js 17 will make Turbopack the only bundler in Next.js and remove support for webpack." No exact date has been given.
+
+If you can't move yet, you have a fallback. Next.js 16 LTS will get "critical bug fixes and security updates for at least 18 months after Next.js 17 releases," which runs through late 2028. Next.js 16.5 also lets you bring a newer webpack version, so teams staying on 16 can keep updating it. But staying on 16 means skipping every Next.js 17 feature, so treat it as a fallback, not a plan.
+
+## How do you find what ties your app to webpack?
+
+The guide's first step is an inventory. These are the places to check:
+
+```bash
+# 1. The flag, in scripts, CI and deploy config
+grep -rn "\-\-webpack" package.json .github/ vercel.json Dockerfile* 2>/dev/null
+
+# 2. A webpack() callback or plugin wrappers in next.config
+grep -n "webpack\|withBundleAnalyzer\|with[A-Z]" next.config.*
+
+# 3. webpack loaders and plugins in dependencies
+grep -nE "loader|webpack" package.json
+```
+
+Also check custom servers. The guide warns that "`next({ dev, webpack })` can select webpack independently of CLI flags."
+
+On this site, the inventory was short: the flag in the build script and nothing else. `next.config.ts` has a single `allowedDevOrigins` setting, and there are no loaders or plugins. That's the easy case the Next.js team describes: "upgrading to Next.js 16.5 and removing `--webpack` from your scripts is usually all it takes to switch over."
+
+## What happened when I switched?
+
+I removed the flag and built the site both ways, from an empty `.next` folder each time. The setup: an Apple M4 (10 cores), Node.js 24.13.1, Next.js 16.5.2, with Keystatic, Markdoc, Shiki and Tailwind CSS 4.
+
+| | webpack | Turbopack |
+| --- | --- | --- |
+| Clean `next build` (two runs) | 12.7s, 11.7s | 6.8s, 6.7s |
+| Compile step | 5.3s | 2.4s |
+| Static pages generated | 72 | 72 |
+| Route list | — | Identical |
+| Homepage JavaScript (gzipped) | 189.7 KB, 8 files | 193.6 KB, 10 files |
+| Blog post JavaScript (gzipped) | 188.1 KB, 9 files | 191.8 KB, 11 files |
+| Build warnings | None | None |
+
+Then I checked the output, because a faster build is only good if it builds the same site. I ran each build with `next start` and checked the homepage, blog index, a blog post, the sitemap, robots.txt, the Keystatic admin and an optimized image. All returned 200. Blog posts still had their FAQ structured data, Open Graph tags and Shiki-highlighted code.
+
+Last, I took full-page screenshots of the homepage, the blog index and a post from both builds and compared them pixel by pixel. The blog pages matched exactly. The homepage differed by 0.006% of its pixels, all in one spot: the live clock widget, which had ticked from 19:07 to 19:08 between screenshots.
+
+Two caveats. First, these are local builds on a fast laptop, not Vercel's build machines. The Next.js team reports a 70% cut in median build time on 4-core machines, so slower CI should see a bigger gain than I did. Second, the extra 2% of JavaScript is real. It's about 4 KB gzipped per page, split into two more files. For this site that's a fine trade for halving build time, but if you track bundle size closely, measure your own pages.
+
+## How do you migrate webpack config to Turbopack?
+
+If you have a `webpack()` callback, it won't carry over. The [Turbopack docs](https://nextjs.org/docs/app/api-reference/turbopack) say "`webpack()` configs are not recognized. Use the `turbopack` config instead." Here's how the common cases map, from the migration guide:
+
+| webpack setup | What to do with Turbopack |
+| --- | --- |
+| `resolve.alias` | `turbopack.resolveAlias`, or `paths` in tsconfig, which Turbopack reads automatically |
+| `resolve.extensions` | `turbopack.resolveExtensions` (it replaces the default list) |
+| `@svgr/webpack`, `yaml-loader`, `graphql-tag/loader` | Keep them, in `turbopack.rules` with `as: '*.js'` |
+| `swc-loader`, `esbuild-loader`, `thread-loader`, plain `ts-loader` | Remove them; compilation is built in |
+| `sass-loader`, `css-loader`, PostCSS | Built in; keep `postcss.config.*` and move options to `sassOptions` |
+| `babel-loader` / `.babelrc` | Since Next.js 16, Turbopack uses Babel automatically if it finds a config file |
+| `raw-loader`, `file-loader` | A rule `type`: `'text'` (16.4+) or `'asset'` (16.2+) |
+| `resolve.fallback: { fs: false }` | Move the code to the server, or use `resolveAlias: { fs: { browser: false } }` (16.4+) |
+| `DefinePlugin` | `compiler.define`, or `compiler.defineServer` for server-only values |
+| `@next/bundle-analyzer` | Remove it; use `next analyze` (16.4+) |
+
+The guide's worked example, an alias plus a custom loader, looks like this after the migration:
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  turbopack: {
+    resolveAlias: {
+      'app-title': './src/format-title.js',
+    },
+    rules: {
+      './src/**/*.banner': {
+        loaders: [require.resolve('./loaders/banner-loader.cjs')],
+        as: '*.js',
+      },
+    },
+  },
+}
+
+module.exports = nextConfig
+```
+
+One `DefinePlugin` trap: with `compiler.define`, don't wrap strings in `JSON.stringify()` the way webpack needed. The guide warns that it "will silently double-quote strings at runtime."
+
+## What doesn't Turbopack support?
+
+The hard blockers, from the docs:
+
+- **webpack plugins.** "Turbopack does not support webpack plugins." Each one needs its own replacement. For example, `CopyWebpackPlugin` files move to `public/`, ESLint runs from the CLI, and Workbox becomes a separate build step.
+- **`oneOf` in loader rules.** Use conditions that can't overlap instead.
+- **`sassOptions.functions`** and some legacy CSS Modules syntax, such as `:import`/`:export` and `@value`. Renaming the file to `.module.css` fixes the CSS Modules cases.
+- **Yarn PnP, `experimental.urlImports` and `experimental.esmExternals`**, which are listed as "Not planned."
+- **Less**, which isn't supported out of the box.
+
+Also watch for small output differences. CSS order follows your JavaScript import order. Lightning CSS keeps 5 decimal places where webpack kept 10. And Sass `~` imports need rewriting or an alias. If you're stuck on a loader or plugin, the Next.js team asks you to report it in the [migration discussion](https://github.com/vercel/next.js/discussions/103420).
+
+## Should you migrate now or wait for Next.js 17?
+
+Migrate now if `--webpack` is the only thing in your inventory. It's a one-line change, you can test it on a branch today, and you stop testing on one bundler while shipping another. If you have loaders, test them on a branch this month, while webpack is still there to fall back to.
+
+The order I'd use:
+
+1. Upgrade to the latest Next.js 16.5 patch first. That's 16.5.2 since the [December security release](/blog/nextjs-december-2026-security-release).
+2. Remove `--webpack` on a branch and run `next build`. Check that the first line says `(Turbopack)`, not `(webpack)`.
+3. Compare routes, page JavaScript and a few screenshots against the webpack build.
+4. Deploy a preview, click through the pages that matter, then merge.
+
+I covered the rest of the Next.js 16.5 changes in [what's new in Next.js 16.5](/blog/nextjs-16-5-whats-new). Fast builds matter even more if you let a coding agent handle upgrades, as in [automating Next.js security upgrades with a coding agent](/blog/nextjs-automatic-security-upgrades-agent).
+
+## FAQ
+
+### Is webpack being removed from Next.js?
+
+Yes. The Next.js team says Next.js 17, planned for early 2027, will make Turbopack the only bundler and remove webpack support. Next.js 16 LTS keeps webpack and gets critical fixes and security updates through at least late 2028.
+
+### Does my next.config webpack() function work with Turbopack?
+
+No. Turbopack doesn't recognize `webpack()` configs. Move aliases to `turbopack.resolveAlias`, loaders to `turbopack.rules`, and replace each webpack plugin with the alternative the migration guide lists.
+
+### Is Turbopack faster than webpack for next build?
+
+On this site, a clean production build went from about 12 seconds to about 7 on an Apple M4. The Next.js team reports a 70% cut in median build time on 4-core machines and up to 85% on 30-core machines.
+
+### Does Turbopack produce larger bundles than webpack?
+
+On this site, pages loaded about 2% more JavaScript with Turbopack: around 4 KB gzipped, split into two more files. CSS was about the same size. Measure your own pages before and after, because results depend on your dependencies.
+
+### How do I check whether Next.js is building with Turbopack?
+
+Look at the first line of `next build` or `next dev` output. It shows the version followed by the bundler: `▲ Next.js 16.5.2 (Turbopack)` or `▲ Next.js 16.5.2 (webpack)`.
